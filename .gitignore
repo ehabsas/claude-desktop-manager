@@ -1,0 +1,5 @@
+/rpmbuild/
+/dist/
+*.rpm
+*.src.rpm
+*.log

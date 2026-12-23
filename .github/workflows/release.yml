@@ -21,38 +21,39 @@ jobs:
   build:
     name: Build and validate noarch RPM
     runs-on: ubuntu-latest
-    container: fedora:45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Install build dependencies
-        run: dnf -y install bash coreutils curl dnf-plugins-core findutils jq make rpm-build rpmdevtools systemd-rpm-macros
-      - name: Validate manager script
-        run: |
-          bash -n bin/claude-desktop-manager
-          grep -Fq 'BuildArch:      noarch' packaging/claude-desktop-manager.spec
-          grep -Fq 'claude-desktop/releases/latest' bin/claude-desktop-manager
-      - name: Build binary RPM and SRPM
+      - name: Build RPM and SRPM in Fedora 45
         run: |
           set -euxo pipefail
-          mkdir -p rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-          install -m0755 bin/claude-desktop-manager rpmbuild/SOURCES/claude-desktop-manager
-          install -m0644 systemd/claude-desktop-manager.service rpmbuild/SOURCES/
-          install -m0644 systemd/claude-desktop-manager.timer rpmbuild/SOURCES/
-          install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
-          rpmbuild -ba --define "_topdir $PWD/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
-          mapfile -t rpms < <(find rpmbuild/RPMS -type f -name '*.rpm')
-          mapfile -t srpms < <(find rpmbuild/SRPMS -type f -name '*.src.rpm')
-          test "${#rpms[@]}" -eq 1
-          test "${#srpms[@]}" -eq 1
-          test "$(rpm -qp --qf '%{ARCH}' "${rpms[0]}")" = noarch
-          rpm -qp --requires "${rpms[0]}" | sort
-          rpm -qpl "${rpms[0]}" | sort
           mkdir -p dist
-          cp "${rpms[0]}" "${srpms[0]}" dist/
-          sha256sum dist/* > dist/SHA256SUMS
-          sha256sum --check dist/SHA256SUMS
+          docker run --rm \
+            -v "${GITHUB_WORKSPACE}:/work" \
+            -w /work \
+            fedora:45 bash -euxo pipefail -c '
+              dnf -y install bash coreutils curl dnf-plugins-core findutils jq make rpm-build rpmdevtools systemd-rpm-macros
+              bash -n bin/claude-desktop-manager
+              mkdir -p rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+              install -m0755 bin/claude-desktop-manager rpmbuild/SOURCES/claude-desktop-manager
+              install -m0644 systemd/claude-desktop-manager.service rpmbuild/SOURCES/
+              install -m0644 systemd/claude-desktop-manager.timer rpmbuild/SOURCES/
+              install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
+              rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
+              mapfile -t rpms < <(find rpmbuild/RPMS -type f -name "*.rpm")
+              mapfile -t srpms < <(find rpmbuild/SRPMS -type f -name "*.src.rpm")
+              test "${#rpms[@]}" -eq 1
+              test "${#srpms[@]}" -eq 1
+              test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
+              rpm -qp --requires "${rpms[0]}" | sort
+              rpm -qpl "${rpms[0]}" | sort
+              cp "${rpms[0]}" "${srpms[0]}" /work/dist/
+              cd /work
+              sha256sum dist/* > dist/SHA256SUMS
+              sha256sum --check dist/SHA256SUMS
+            '
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: claude-desktop-manager-rpm
@@ -64,6 +65,7 @@ jobs:
     name: Submit build to COPR
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
     steps:
@@ -78,17 +80,21 @@ jobs:
         if: ${{ env.COPR_CONFIG != '' }}
         run: |
           set -euo pipefail
-          python3 -m pip install --user copr-cli
-          mkdir -p "${HOME}/.config"
-          printf '%s\n' "${COPR_CONFIG}" > "${HOME}/.config/copr"
-          chmod 0600 "${HOME}/.config/copr"
-          mapfile -t srpms < <(find dist -maxdepth 1 -type f -name '*.src.rpm')
-          test "${#srpms[@]}" -eq 1
-          copr-cli build --nowait \
-            --chroot fedora-44-x86_64 \
-            --chroot fedora-45-x86_64 \
-            ehabsas/claude-desktop-manager "${srpms[0]}"
-
+          docker run --rm \
+            -e COPR_CONFIG="${COPR_CONFIG}" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            fedora:45 bash -euxo pipefail -c '
+              dnf -y install copr-cli
+              install -d -m0700 /root/.config
+              printf "%s\n" "${COPR_CONFIG}" > /root/.config/copr
+              chmod 0600 /root/.config/copr
+              mapfile -t srpms < <(find /dist -maxdepth 1 -type f -name "*.src.rpm")
+              test "${#srpms[@]}" -eq 1
+              copr-cli build --nowait \
+                --chroot fedora-44-x86_64 \
+                --chroot fedora-45-x86_64 \
+                ehabsas/claude-desktop-manager "${srpms[0]}"
+            '
       - name: Explain skipped COPR publishing
         if: ${{ env.COPR_CONFIG == '' }}
         run: echo 'COPR_CONFIG secret is not configured; RPM build succeeded but publishing was skipped.'

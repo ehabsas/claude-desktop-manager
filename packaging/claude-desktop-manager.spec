@@ -7,6 +7,8 @@ License:        MIT
 URL:            https://github.com/ehabsas/claude-desktop-manager
 BuildArch:      noarch
 
+BuildRequires:  systemd-rpm-macros
+
 Requires:       bash
 Requires:       coreutils
 Requires:       curl

@@ -6,14 +6,28 @@ readonly RELEASE_BASE="https://github.com/ehabsas/claude-desktop/releases/downlo
 readonly PACKAGE_NAME="claude-desktop"
 readonly WORK_DIR="/var/tmp/claude-desktop-manager"
 
+CURRENT_STEP="Starting"
+
 log() { printf '[claude-desktop-manager] %s\n' "$*"; }
-die() { printf '[claude-desktop-manager] ERROR: %s\n' "$*" >&2; exit 1; }
+step() {
+    CURRENT_STEP="$*"
+    printf '\n==> %s\n' "$CURRENT_STEP"
+}
+die() { printf '\n[claude-desktop-manager] ERROR: %s\n' "$*" >&2; exit 1; }
+on_error() {
+    local status=$?
+    printf '\n[claude-desktop-manager] ERROR: Failed while: %s (exit code %s).\n' "${CURRENT_STEP}" "${status}" >&2
+    exit "${status}"
+}
+trap on_error ERR
 
 require_tools() {
     local tool
-    for tool in curl jq rpm dnf sha256sum sort; do
+    step "Checking required commands"
+    for tool in curl jq rpm dnf sha256sum sort awk; do
         command -v "${tool}" >/dev/null 2>&1 || die "Required command not found: ${tool}"
     done
+    log "All required commands are available."
 }
 
 platform() {
@@ -42,6 +56,7 @@ version_is_newer() {
 
 show_status() {
     local release version current
+    step "Checking the latest stable Claude Desktop release on GitHub"
     release="$(latest_release)" || die "Unable to query the latest GitHub release."
     version="$(jq -er '.tag_name | sub("^v"; "")' <<<"${release}")" || die "GitHub response has no valid release tag."
     current="$(installed_version)"
@@ -60,14 +75,20 @@ install_or_update() {
     local mode="$1" fedora arch release version current asset_name api_digest
     local rpm_path checksums_path rpm_url checksums_url expected_sum actual_sum expected_digest
 
+    step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
+    log "Detected Fedora ${fedora} / ${arch}."
+
+    step "Checking the latest stable Claude Desktop release"
+    log "Contacting GitHub Releases..."
     release="$(latest_release)" || die "Unable to query the latest GitHub release."
     version="$(jq -er '.tag_name | sub("^v"; "")' <<<"${release}")" || die "GitHub response has no valid release tag."
     current="$(installed_version)"
-
+    log "Latest stable release: ${version}"
     if [[ -n "${current}" ]]; then
+        log "Installed version: ${current}"
         if [[ "${current}" == "${version}" ]]; then
-            log "Claude Desktop ${current} is already up to date."
+            log "Claude Desktop is already up to date. Nothing to do."
             return 0
         fi
         if ! version_is_newer "${version}" "${current}"; then
@@ -77,12 +98,14 @@ install_or_update() {
             fi
             die "Latest stable version ${version} is not newer than installed version ${current}; refusing downgrade."
         fi
-        log "Updating Claude Desktop ${current} -> ${version}."
+        log "An update is available: ${current} -> ${version}."
     else
-        log "Claude Desktop is not installed; installing ${version}."
+        log "Claude Desktop is not installed; a fresh installation will be performed."
     fi
 
     asset_name="${PACKAGE_NAME}-${version}-1.fc${fedora}.${arch}.rpm"
+    step "Selecting the RPM package for this system"
+    log "Expected release asset: ${asset_name}"
     jq -e --arg name "${asset_name}" '.assets[] | select(.name == $name)' <<<"${release}" >/dev/null \
         || die "Release ${version} does not contain required asset: ${asset_name}"
 
@@ -93,22 +116,40 @@ install_or_update() {
     rpm_url="${RELEASE_BASE}/v${version}/${asset_name}"
     checksums_url="${RELEASE_BASE}/v${version}/SHA256SUMS"
 
-    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 "${checksums_url}" -o "${checksums_path}"
-    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 "${rpm_url}" -o "${rpm_path}"
+    step "Downloading the release checksums"
+    log "Source: ${checksums_url}"
+    curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar \
+        "${checksums_url}" -o "${checksums_path}"
 
+    step "Downloading Claude Desktop ${version}"
+    log "Saving package to: ${rpm_path}"
+    log "The progress bar below shows the actual download progress."
+    curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar \
+        "${rpm_url}" -o "${rpm_path}"
+    log "RPM download finished."
+
+    step "Verifying the downloaded RPM"
     expected_sum="$(awk -v name="${asset_name}" '$2 == name || $2 == "*" name {print $1}' "${checksums_path}")"
     [[ "${expected_sum}" =~ ^[[:xdigit:]]{64}$ ]] || die "No valid SHA-256 entry found for ${asset_name}."
     actual_sum="$(sha256sum "${rpm_path}" | awk '{print $1}')"
     [[ "${actual_sum,,}" == "${expected_sum,,}" ]] || die "SHA-256 verification failed for ${asset_name}."
+    log "SHA-256 checksum matches the published SHA256SUMS file."
 
     if [[ -n "${api_digest}" ]]; then
         expected_digest="${api_digest#sha256:}"
         [[ "${expected_digest,,}" == "${actual_sum,,}" ]] || die "GitHub API asset digest does not match downloaded RPM."
+        log "GitHub API asset digest also matches."
+    else
+        log "GitHub did not provide an API asset digest; SHA256SUMS verification succeeded."
     fi
 
-    log "Checksum verified. Installing with DNF."
+    step "Installing Claude Desktop with DNF"
+    log "DNF will now resolve dependencies and run the RPM transaction. This may take a few minutes."
     dnf -y install "${rpm_path}"
-    log "Claude Desktop ${version} installation/update completed."
+    log "DNF transaction completed."
+
+    step "Finished"
+    log "Claude Desktop ${version} installation/update completed successfully."
 }
 
 usage() {

@@ -10,8 +10,9 @@ A lightweight, architecture-independent Fedora RPM that installs and updates Cla
 
 ## Install
 
-After enabling the COPR repository:
+Enable the COPR repository, then install the manager:
 
+    sudo dnf copr enable ehabsas/claude-desktop-manager
     sudo dnf install claude-desktop-manager
 
 The manager does not silently enable background updates.

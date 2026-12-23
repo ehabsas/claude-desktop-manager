@@ -63,8 +63,9 @@ jobs:
   publish-copr:
     name: Submit build to COPR
     needs: build
-    if: ${{ secrets.COPR_CONFIG != '' }}
     runs-on: ubuntu-latest
+    env:
+      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -74,8 +75,7 @@ jobs:
           name: claude-desktop-manager-rpm
           path: dist
       - name: Submit SRPM to COPR
-        env:
-          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+        if: ${{ env.COPR_CONFIG != '' }}
         run: |
           set -euo pipefail
           python3 -m pip install --user copr-cli
@@ -88,3 +88,7 @@ jobs:
             --chroot fedora-44-x86_64 \
             --chroot fedora-45-x86_64 \
             ehabsas/claude-desktop-manager "${srpms[0]}"
+
+      - name: Explain skipped COPR publishing
+        if: ${{ env.COPR_CONFIG == '' }}
+        run: echo 'COPR_CONFIG secret is not configured; RPM build succeeded but publishing was skipped.'

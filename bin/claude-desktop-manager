@@ -12,47 +12,47 @@ die() { printf '[claude-desktop-manager] ERROR: %s\n' "$*" >&2; exit 1; }
 require_tools() {
     local tool
     for tool in curl jq rpm dnf sha256sum sort; do
-        command -v "\${tool}" >/dev/null 2>&1 || die "Required command not found: \${tool}"
+        command -v "${tool}" >/dev/null 2>&1 || die "Required command not found: ${tool}"
     done
 }
 
 platform() {
     local fedora arch
     fedora="$(rpm -E '%{fedora}')"
-    [[ "\${fedora}" == "44" || "\${fedora}" == "45" ]] || die "Unsupported Fedora release: \${fedora}. Supported: 44, 45."
+    [[ "${fedora}" == "44" || "${fedora}" == "45" ]] || die "Unsupported Fedora release: ${fedora}. Supported: 44, 45."
     arch="$(rpm --eval '%{_arch}')"
-    [[ "\${arch}" == "x86_64" || "\${arch}" == "aarch64" ]] || die "Unsupported architecture: \${arch}."
-    printf '%s %s\n' "\${fedora}" "\${arch}"
+    [[ "${arch}" == "x86_64" || "${arch}" == "aarch64" ]] || die "Unsupported architecture: ${arch}."
+    printf '%s %s\n' "${fedora}" "${arch}"
 }
 
 latest_release() {
     curl --fail --silent --show-error --location --retry 3 --retry-delay 2 \
         --header 'Accept: application/vnd.github+json' \
-        --header 'X-GitHub-Api-Version: 2022-11-28' "\${API_URL}"
+        --header 'X-GitHub-Api-Version: 2022-11-28' "${API_URL}"
 }
 
 installed_version() {
-    rpm -q --qf '%{VERSION}\n' "\${PACKAGE_NAME}" 2>/dev/null || true
+    rpm -q --qf '%{VERSION}\n' "${PACKAGE_NAME}" 2>/dev/null || true
 }
 
 version_is_newer() {
     local candidate="$1" current="$2"
-    [[ "$(printf '%s\n%s\n' "\${current}" "\${candidate}" | sort -V | tail -n1)" == "\${candidate}" && "\${candidate}" != "\${current}" ]]
+    [[ "$(printf '%s\n%s\n' "${current}" "${candidate}" | sort -V | tail -n1)" == "${candidate}" && "${candidate}" != "${current}" ]]
 }
 
 show_status() {
     local release version current
     release="$(latest_release)" || die "Unable to query the latest GitHub release."
-    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"\${release}")" || die "GitHub response has no valid release tag."
+    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"${release}")" || die "GitHub response has no valid release tag."
     current="$(installed_version)"
-    if [[ -z "\${current}" ]]; then
-        printf 'Claude Desktop is not installed. Latest available version: %s\n' "\${version}"
-    elif [[ "\${current}" == "\${version}" ]]; then
-        printf 'Claude Desktop is up to date: %s\n' "\${current}"
-    elif version_is_newer "\${version}" "\${current}"; then
-        printf 'Update available: %s -> %s\n' "\${current}" "\${version}"
+    if [[ -z "${current}" ]]; then
+        printf 'Claude Desktop is not installed. Latest available version: %s\n' "${version}"
+    elif [[ "${current}" == "${version}" ]]; then
+        printf 'Claude Desktop is up to date: %s\n' "${current}"
+    elif version_is_newer "${version}" "${current}"; then
+        printf 'Update available: %s -> %s\n' "${current}" "${version}"
     else
-        printf 'Installed version: %s (latest stable release: %s)\n' "\${current}" "\${version}"
+        printf 'Installed version: %s (latest stable release: %s)\n' "${current}" "${version}"
     fi
 }
 
@@ -62,53 +62,53 @@ install_or_update() {
 
     read -r fedora arch < <(platform)
     release="$(latest_release)" || die "Unable to query the latest GitHub release."
-    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"\${release}")" || die "GitHub response has no valid release tag."
+    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"${release}")" || die "GitHub response has no valid release tag."
     current="$(installed_version)"
 
-    if [[ -n "\${current}" ]]; then
-        if [[ "\${current}" == "\${version}" ]]; then
-            log "Claude Desktop \${current} is already up to date."
+    if [[ -n "${current}" ]]; then
+        if [[ "${current}" == "${version}" ]]; then
+            log "Claude Desktop ${current} is already up to date."
             return 0
         fi
-        if ! version_is_newer "\${version}" "\${current}"; then
-            if [[ "\${mode}" == "install" ]]; then
-                log "Installed version \${current} is newer than latest stable \${version}; leaving it unchanged."
+        if ! version_is_newer "${version}" "${current}"; then
+            if [[ "${mode}" == "install" ]]; then
+                log "Installed version ${current} is newer than latest stable ${version}; leaving it unchanged."
                 return 0
             fi
-            die "Latest stable version \${version} is not newer than installed version \${current}; refusing downgrade."
+            die "Latest stable version ${version} is not newer than installed version ${current}; refusing downgrade."
         fi
-        log "Updating Claude Desktop \${current} -> \${version}."
+        log "Updating Claude Desktop ${current} -> ${version}."
     else
-        log "Claude Desktop is not installed; installing \${version}."
+        log "Claude Desktop is not installed; installing ${version}."
     fi
 
-    asset_name="\${PACKAGE_NAME}-\${version}-1.fc\${fedora}.\${arch}.rpm"
-    jq -e --arg name "\${asset_name}" '.assets[] | select(.name == $name)' <<<"\${release}" >/dev/null \
-        || die "Release \${version} does not contain required asset: \${asset_name}"
+    asset_name="${PACKAGE_NAME}-${version}-1.fc${fedora}.${arch}.rpm"
+    jq -e --arg name "${asset_name}" '.assets[] | select(.name == $name)' <<<"${release}" >/dev/null \
+        || die "Release ${version} does not contain required asset: ${asset_name}"
 
-    api_digest="$(jq -r --arg name "\${asset_name}" '.assets[] | select(.name == $name) | .digest // empty' <<<"\${release}")"
-    install -d -m0755 "\${WORK_DIR}"
-    rpm_path="\${WORK_DIR}/\${asset_name}"
-    checksums_path="\${WORK_DIR}/SHA256SUMS"
-    rpm_url="\${RELEASE_BASE}/v\${version}/\${asset_name}"
-    checksums_url="\${RELEASE_BASE}/v\${version}/SHA256SUMS"
+    api_digest="$(jq -r --arg name "${asset_name}" '.assets[] | select(.name == $name) | .digest // empty' <<<"${release}")"
+    install -d -m0755 "${WORK_DIR}"
+    rpm_path="${WORK_DIR}/${asset_name}"
+    checksums_path="${WORK_DIR}/SHA256SUMS"
+    rpm_url="${RELEASE_BASE}/v${version}/${asset_name}"
+    checksums_url="${RELEASE_BASE}/v${version}/SHA256SUMS"
 
-    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 "\${checksums_url}" -o "\${checksums_path}"
-    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 "\${rpm_url}" -o "\${rpm_path}"
+    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 "${checksums_url}" -o "${checksums_path}"
+    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 "${rpm_url}" -o "${rpm_path}"
 
-    expected_sum="$(awk -v name="\${asset_name}" '$2 == name || $2 == "*" name {print $1}' "\${checksums_path}")"
-    [[ "\${expected_sum}" =~ ^[[:xdigit:]]{64}$ ]] || die "No valid SHA-256 entry found for \${asset_name}."
-    actual_sum="$(sha256sum "\${rpm_path}" | awk '{print $1}')"
-    [[ "\${actual_sum,,}" == "\${expected_sum,,}" ]] || die "SHA-256 verification failed for \${asset_name}."
+    expected_sum="$(awk -v name="${asset_name}" '$2 == name || $2 == "*" name {print $1}' "${checksums_path}")"
+    [[ "${expected_sum}" =~ ^[[:xdigit:]]{64}$ ]] || die "No valid SHA-256 entry found for ${asset_name}."
+    actual_sum="$(sha256sum "${rpm_path}" | awk '{print $1}')"
+    [[ "${actual_sum,,}" == "${expected_sum,,}" ]] || die "SHA-256 verification failed for ${asset_name}."
 
-    if [[ -n "\${api_digest}" ]]; then
-        expected_digest="\${api_digest#sha256:}"
-        [[ "\${expected_digest,,}" == "\${actual_sum,,}" ]] || die "GitHub API asset digest does not match downloaded RPM."
+    if [[ -n "${api_digest}" ]]; then
+        expected_digest="${api_digest#sha256:}"
+        [[ "${expected_digest,,}" == "${actual_sum,,}" ]] || die "GitHub API asset digest does not match downloaded RPM."
     fi
 
     log "Checksum verified. Installing with DNF."
-    dnf -y install "\${rpm_path}"
-    log "Claude Desktop \${version} installation/update completed."
+    dnf -y install "${rpm_path}"
+    log "Claude Desktop ${version} installation/update completed."
 }
 
 usage() {
@@ -125,9 +125,9 @@ EOF
 
 main() {
     require_tools
-    case "\${1:-help}" in
+    case "${1:-help}" in
         install|update)
-            [[ "\${EUID}" -eq 0 ]] || die "Run this command with sudo."
+            [[ "${EUID}" -eq 0 ]] || die "Run this command with sudo."
             install_or_update "$1"
             ;;
         check) show_status ;;

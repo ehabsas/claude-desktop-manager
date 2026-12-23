@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily Claude Desktop update check
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+Unit=claude-desktop-manager.service
+
+[Install]
+WantedBy=timers.target

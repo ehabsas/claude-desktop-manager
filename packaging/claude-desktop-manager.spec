@@ -2,6 +2,7 @@ Name:           claude-desktop-manager
 Version:        1.0.0
 Release:        1%{?dist}
 Summary:        Installer and updater for Claude Desktop
+Packager:        Ehab El-Gedawy <ehabsas@gmail.com>
 License:        MIT
 URL:            https://github.com/ehabsas/claude-desktop-manager
 BuildArch:      noarch

@@ -104,8 +104,9 @@ jobs:
           }
 
           version="$(read_spec_field HEAD Version)"
-          release="$(read_spec_field HEAD Release)"
-          test -n "${version}" && test -n "${release}"
+          raw_release="$(read_spec_field HEAD Release)"
+          release="$(printf '%s' "${raw_release}" | sed 's/%{?dist}//g')"
+          test -n "${version}" && test -n "${raw_release}" && test -n "${release}"
 
           publish=false
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
@@ -114,7 +115,7 @@ jobs:
                git cat-file -e "${BEFORE_SHA}:${spec}" 2>/dev/null; then
             old_version="$(read_spec_field "${BEFORE_SHA}" Version)"
             old_release="$(read_spec_field "${BEFORE_SHA}" Release)"
-            if [[ "${version}" != "${old_version}" || "${release}" != "${old_release}" ]]; then
+            if [[ "${version}" != "${old_version}" || "${raw_release}" != "${old_release}" ]]; then
               publish=true
             fi
           else

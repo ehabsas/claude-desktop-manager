@@ -110,7 +110,7 @@ install_or_update() {
         || die "Release ${version} does not contain required asset: ${asset_name}"
 
     api_digest="$(jq -r --arg name "${asset_name}" '.assets[] | select(.name == $name) | .digest // empty' <<<"${release}")"
-    asset_size="$(jq -er --arg name "${asset_name}" '.assets[] | select(.name == $name) | .size' <<<"${release}")" \\
+    asset_size="$(jq -er --arg name "${asset_name}" '.assets[] | select(.name == $name) | .size' <<<"${release}")" \
         || die "GitHub release metadata does not include the size of ${asset_name}."
     [[ "${asset_size}" =~ ^[0-9]+$ ]] || die "GitHub returned an invalid asset size for ${asset_name}."
     asset_size_human="$(numfmt --to=iec-i --suffix=B "${asset_size}")"
@@ -137,8 +137,8 @@ install_or_update() {
     expected_sum="$(awk -v name="${asset_name}" '
         {
             file = $2
-            sub(/^\\*/, "", file)
-            sub(/^\\.\\//, "", file)
+            sub(/^\*/, "", file)
+            sub(/^\.\//, "", file)
             count = split(file, path_parts, "/")
             file = path_parts[count]
             if (file == name) {

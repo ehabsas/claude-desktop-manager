@@ -9,6 +9,12 @@ on:
       - "systemd/**"
       - ".github/workflows/release.yml"
   workflow_dispatch:
+    inputs:
+      publish_copr:
+        description: "Submit this build to COPR after validation"
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -61,33 +67,104 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish-copr:
-    name: Submit build to COPR
+  decide-copr-publish:
+    name: Decide whether COPR publishing is requested
     needs: build
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.decision.outputs.publish }}
+      version: ${{ steps.decision.outputs.version }}
+      release: ${{ steps.decision.outputs.release }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect package version and release changes
+        id: decision
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          MANUAL_PUBLISH: ${{ inputs.publish_copr }}
+        run: |
+          set -euo pipefail
+
+          spec="packaging/claude-desktop-manager.spec"
+          read_spec_field() {
+            local ref="$1"
+            git show "${ref}:${spec}" 2>/dev/null |
+              awk -F: -v key="$2" '
+                $1 ~ "^[[:space:]]*" key "[[:space:]]*$" {
+                  value = $2
+                  sub(/^[[:space:]]+/, "", value)
+                  sub(/[[:space:]]+$/, "", value)
+                  print value
+                  exit
+                }'
+          }
+
+          version="$(read_spec_field HEAD Version)"
+          release="$(read_spec_field HEAD Release)"
+          test -n "${version}" && test -n "${release}"
+
+          publish=false
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            [[ "${MANUAL_PUBLISH}" == "true" ]] && publish=true
+          elif [[ "${BEFORE_SHA}" =~ ^[0-9a-f]{40}$ ]] &&
+               git cat-file -e "${BEFORE_SHA}:${spec}" 2>/dev/null; then
+            old_version="$(read_spec_field "${BEFORE_SHA}" Version)"
+            old_release="$(read_spec_field "${BEFORE_SHA}" Release)"
+            if [[ "${version}" != "${old_version}" || "${release}" != "${old_release}" ]]; then
+              publish=true
+            fi
+          else
+            echo "Previous spec revision unavailable; refusing automatic COPR submission."
+          fi
+
+          echo "Package version: ${version}-${release}"
+          echo "COPR publishing requested: ${publish}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "release=${release}" >> "${GITHUB_OUTPUT}"
+          echo "publish=${publish}" >> "${GITHUB_OUTPUT}"
+
+  publish-copr:
+    name: Submit new package version to COPR
+    needs: [build, decide-copr-publish]
+    if: ${{ needs.decide-copr-publish.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
+      PACKAGE_VERSION: ${{ needs.decide-copr-publish.outputs.version }}
+      PACKAGE_RELEASE: ${{ needs.decide-copr-publish.outputs.release }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: claude-desktop-manager-rpm
           path: dist
-      - name: Submit SRPM to COPR
+      - name: Check COPR for an existing build and submit if needed
         if: ${{ env.COPR_CONFIG != '' }}
         run: |
           set -euo pipefail
           docker run --rm \
             -e COPR_CONFIG="${COPR_CONFIG}" \
+            -e PACKAGE_VERSION="${PACKAGE_VERSION}" \
+            -e PACKAGE_RELEASE="${PACKAGE_RELEASE}" \
             -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
             fedora:45 bash -euxo pipefail -c '
-              dnf -y install copr-cli
+              dnf -y install copr-cli curl jq
               install -d -m0700 /root/.config
               printf "%s\n" "${COPR_CONFIG}" > /root/.config/copr
               chmod 0600 /root/.config/copr
+
+              builds="$(curl --fail --silent --show-error \
+                "https://copr.fedorainfracloud.org/api_3/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
+              expected="${PACKAGE_VERSION}-${PACKAGE_RELEASE}"
+              if jq -e --arg name "claude-desktop-manager" --arg expected "${expected}"                 "any(.builds[]?; .source_package.name == \$name and (.source_package.version | startswith(\$expected)) and (.state == \"succeeded\" or .state == \"pending\" or .state == \"starting\" or .state == \"running\"))"                 <<< "${builds}" >/dev/null; then
+                echo "COPR already contains an active or successful build for ${expected}; skipping duplicate submission."
+                exit 0
+              fi
+
               mapfile -t srpms < <(find /dist -maxdepth 1 -type f -name "*.src.rpm")
               test "${#srpms[@]}" -eq 1
               copr-cli build --nowait \
@@ -98,3 +175,4 @@ jobs:
       - name: Explain skipped COPR publishing
         if: ${{ env.COPR_CONFIG == '' }}
         run: echo 'COPR_CONFIG secret is not configured; RPM build succeeded but publishing was skipped.'
+    

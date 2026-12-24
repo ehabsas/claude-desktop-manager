@@ -24,7 +24,7 @@ trap on_error ERR
 require_tools() {
     local tool
     step "Checking required commands"
-    for tool in curl jq rpm dnf sha256sum sort awk; do
+    for tool in curl jq rpm dnf sha256sum sort awk numfmt; do
         command -v "${tool}" >/dev/null 2>&1 || die "Required command not found: ${tool}"
     done
     log "All required commands are available."
@@ -72,7 +72,7 @@ show_status() {
 }
 
 install_or_update() {
-    local mode="$1" fedora arch release version current asset_name api_digest
+    local mode="$1" fedora arch release version current asset_name api_digest asset_size asset_size_human
     local rpm_path checksums_path rpm_url checksums_url expected_sum actual_sum expected_digest
 
     step "Detecting Fedora version and system architecture"
@@ -110,6 +110,10 @@ install_or_update() {
         || die "Release ${version} does not contain required asset: ${asset_name}"
 
     api_digest="$(jq -r --arg name "${asset_name}" '.assets[] | select(.name == $name) | .digest // empty' <<<"${release}")"
+    asset_size="$(jq -er --arg name "${asset_name}" '.assets[] | select(.name == $name) | .size' <<<"${release}")" \\
+        || die "GitHub release metadata does not include the size of ${asset_name}."
+    [[ "${asset_size}" =~ ^[0-9]+$ ]] || die "GitHub returned an invalid asset size for ${asset_name}."
+    asset_size_human="$(numfmt --to=iec-i --suffix=B "${asset_size}")"
     install -d -m0755 "${WORK_DIR}"
     rpm_path="${WORK_DIR}/${asset_name}"
     checksums_path="${WORK_DIR}/SHA256SUMS"
@@ -122,6 +126,7 @@ install_or_update() {
         "${checksums_url}" -o "${checksums_path}"
 
     step "Downloading Claude Desktop ${version}"
+    log "Package size: ${asset_size_human} (${asset_size} bytes)."
     log "Saving package to: ${rpm_path}"
     log "The progress bar below shows the actual download progress."
     curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar \
@@ -129,7 +134,22 @@ install_or_update() {
     log "RPM download finished."
 
     step "Verifying the downloaded RPM"
-    expected_sum="$(awk -v name="${asset_name}" '$2 == name || $2 == "*" name {print $1}' "${checksums_path}")"
+    expected_sum="$(awk -v name="${asset_name}" '
+        {
+            file = $2
+            sub(/^\\*/, "", file)
+            sub(/^\\.\\//, "", file)
+            count = split(file, path_parts, "/")
+            file = path_parts[count]
+            if (file == name) {
+                print $1
+                matches++
+            }
+        }
+        END {
+            if (matches != 1) exit 1
+        }
+    ' "${checksums_path}")" || die "Expected exactly one SHA-256 entry for ${asset_name} in SHA256SUMS."
     [[ "${expected_sum}" =~ ^[[:xdigit:]]{64}$ ]] || die "No valid SHA-256 entry found for ${asset_name}."
     actual_sum="$(sha256sum "${rpm_path}" | awk '{print $1}')"
     [[ "${actual_sum,,}" == "${expected_sum,,}" ]] || die "SHA-256 verification failed for ${asset_name}."

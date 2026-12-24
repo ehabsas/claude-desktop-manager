@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Installer and updater for Claude Desktop
 Packager:        Ehab El-Gedawy <ehabsas@gmail.com>
 License:        MIT

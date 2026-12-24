@@ -50,6 +50,7 @@ install -Dpm0644 %{SOURCE2} %{buildroot}%{_unitdir}/claude-desktop-manager.timer
 %{_unitdir}/claude-desktop-manager.timer
 
 %changelog
-* Wed Dec 23 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-1
+* Wed Dec 23 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-2
 - Add architecture-independent Claude Desktop installer and updater.
 - Add optional systemd timer for automatic updates.
+- Show package download size in check output and improve download progress reporting.

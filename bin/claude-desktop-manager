@@ -55,11 +55,17 @@ version_is_newer() {
 }
 
 show_status() {
-    local release version current
+    local release version current fedora arch asset_name asset_size asset_size_human
     step "Checking the latest stable Claude Desktop release on GitHub"
     release="$(latest_release)" || die "Unable to query the latest GitHub release."
     version="$(jq -er '.tag_name | sub("^v"; "")' <<<"${release}")" || die "GitHub response has no valid release tag."
     current="$(installed_version)"
+    read -r fedora arch < <(platform)
+    asset_name="${PACKAGE_NAME}-${version}-1.fc${fedora}.${arch}.rpm"
+    asset_size="$(jq -er --arg name "${asset_name}" '.assets[] | select(.name == $name) | .size' <<<"${release}")" \
+        || die "GitHub release does not contain the expected RPM asset: ${asset_name}."
+    [[ "${asset_size}" =~ ^[0-9]+$ ]] || die "GitHub returned an invalid size for ${asset_name}."
+    asset_size_human="$(numfmt --to=iec-i --suffix=B "${asset_size}")"
     if [[ -z "${current}" ]]; then
         printf 'Claude Desktop is not installed. Latest available version: %s\n' "${version}"
     elif [[ "${current}" == "${version}" ]]; then
@@ -69,6 +75,7 @@ show_status() {
     else
         printf 'Installed version: %s (latest stable release: %s)\n' "${current}" "${version}"
     fi
+    printf 'Download size for Fedora %s / %s: %s (%s bytes)\n' "${fedora}" "${arch}" "${asset_size_human}" "${asset_size}"
 }
 
 install_or_update() {
@@ -128,7 +135,6 @@ install_or_update() {
     step "Downloading Claude Desktop ${version}"
     log "Package size: ${asset_size_human} (${asset_size} bytes)."
     log "Saving package to: ${rpm_path}"
-    log "The progress bar below shows the actual download progress."
     curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar \
         "${rpm_url}" -o "${rpm_path}"
     log "RPM download finished."

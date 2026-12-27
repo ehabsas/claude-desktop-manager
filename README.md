@@ -5,8 +5,9 @@ A lightweight, architecture-independent Fedora RPM that installs and updates Cla
 ## Supported platforms
 
 - Fedora 44 and Fedora 45
-- x86_64 and aarch64
-- The manager RPM is noarch and selects the matching application RPM at runtime.
+- x86_64 and aarch64 for runtime application RPM selection.
+- The manager RPM is noarch.
+- The current COPR publishing workflow builds x86_64 chroots only. aarch64 COPR publishing is not enabled until those chroots are activated in the COPR project.
 
 ## Install
 
@@ -33,11 +34,11 @@ Disable it:
 
 ## Security
 
-- Compares complete RPM Epoch-Version-Release labels, not lexical version strings, and refuses downgrades.
-- Selects exactly one RPM matching Fedora and architecture, then verifies the RPM internal name, version, release, architecture, and Fedora target.
-- Requires both a unique matching SHA256SUMS entry and the GitHub Releases API asset digest. If the API digest is missing or either digest differs, installation stops; SHA256SUMS alone is not treated as an independent trust anchor.
-- Downloads into a private temporary directory and atomically moves the verified RPM into the cache.
-- Uses connection/transfer timeouts and a shared advisory lock to prevent overlapping CLI and timer operations.
+- Compares complete RPM Epoch-Version-Release labels before deciding whether an update is needed. Equal or newer installed builds are left unchanged; downgrades are never attempted.
+- Selects exactly one RPM matching Fedora and architecture, validates its filename before using it as a path, then verifies the RPM internal name, version, release, architecture, and Fedora target.
+- Requires both a unique matching SHA256SUMS entry and the GitHub Releases API asset digest. These checks detect corruption and mismatches, but because both values come from the same GitHub release/account they are not an independent authenticity guarantee against account compromise. GPG signing is not configured yet.
+- Downloads only inside the root-owned, non-group/world-writable cache directory and a private temporary subdirectory. The downloaded RPM is removed after DNF completes.
+- Requires the operation lock to be a regular root:root file with mode 0600. The read-only `check` command does not acquire the lock.
 - Installs through DNF; application files are never unpacked manually.
 
 ## Tests

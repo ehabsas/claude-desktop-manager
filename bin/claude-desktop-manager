@@ -5,6 +5,11 @@ readonly API_URL="https://api.github.com/repos/ehabsas/claude-desktop/releases/l
 readonly RELEASE_BASE="https://github.com/ehabsas/claude-desktop/releases/download"
 readonly PACKAGE_NAME="claude-desktop"
 readonly WORK_DIR="/var/tmp/claude-desktop-manager"
+readonly LOCK_FILE="/run/lock/claude-desktop-manager.lock"
+readonly CONNECT_TIMEOUT=20
+readonly MAX_TIME=300
+TEMP_DIR=""
+trap '[[ -z "$TEMP_DIR" || ! -d "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"' EXIT
 
 CURRENT_STEP="Starting"
 
@@ -24,9 +29,10 @@ trap on_error ERR
 require_tools() {
     local tool
     step "Checking required commands"
-    for tool in curl jq rpm dnf sha256sum sort awk numfmt; do
+    for tool in curl jq rpm dnf sha256sum awk numfmt flock python3 install mktemp; do
         command -v "${tool}" >/dev/null 2>&1 || die "Required command not found: ${tool}"
     done
+    python3 -c 'import rpm' >/dev/null 2>&1 || die "python3-rpm bindings are required."
     log "All required commands are available."
 }
 
@@ -41,46 +47,111 @@ platform() {
 
 latest_release() {
     curl --fail --silent --show-error --location --retry 3 --retry-delay 2 \
+        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
         --header 'Accept: application/vnd.github+json' \
         --header 'X-GitHub-Api-Version: 2022-11-28' "${API_URL}"
 }
 
-installed_version() {
-    rpm -q --qf '%{VERSION}\n' "${PACKAGE_NAME}" 2>/dev/null || true
+installed_label() {
+    rpm -q --qf '%{EPOCHNUM} %{VERSION} %{RELEASE}\n' "$PACKAGE_NAME" 2>/dev/null || true
 }
-
+rpm_label_compare() {
+    python3 - "$@" <<'PY'
+import rpm, sys
+print(rpm.labelCompare(tuple(sys.argv[1:4]), tuple(sys.argv[4:7])))
+PY
+}
 version_is_newer() {
-    local candidate="$1" current="$2"
-    [[ "$(printf '%s\n%s\n' "${current}" "${candidate}" | sort -V | tail -n1)" == "${candidate}" && "${candidate}" != "${current}" ]]
+    local candidate_version="$1" candidate_release="$2" current_label="$3"
+    local epoch version release
+    [[ -n "$current_label" ]] || return 0
+    read -r epoch version release <<< "$current_label"
+    [[ "$(rpm_label_compare 0 "$candidate_version" "$candidate_release" "$epoch" "$version" "$release")" -gt 0 ]]
+}
+select_asset() {
+    local json="$1" version="$2" fedora="$3" arch="$4"
+    local prefix suffix
+    prefix="$PACKAGE_NAME-$version-"; suffix=".fc$fedora.$arch.rpm"
+    jq -cer --arg prefix "$prefix" --arg suffix "$suffix" '
+      [.assets[]? | select((.name // "") | startswith($prefix) and endswith($suffix))]
+      | if length == 1 then .[0] else error("expected exactly one matching RPM asset") end
+    ' <<< "$json"
+}
+asset_release() {
+    local name="$1" version="$2" fedora="$3" arch="$4"
+    local prefix suffix
+    prefix="$PACKAGE_NAME-$version-"; suffix=".fc$fedora.$arch.rpm"
+    [[ "$name" == "$prefix"*"$suffix" ]] || return 1
+    name="${name#"$prefix"}"
+    name="${name%"$suffix"}"
+    printf '%s.fc%s\n' "$name" "$fedora"
+}
+validate_rpm() {
+    local file="$1" version="$2" release="$3" fedora="$4" arch="$5" metadata
+    local name rpmver rpmrel rpmarch
+    metadata="$(rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n' "$file")" || die "Downloaded file is not a valid RPM."
+    read -r name rpmver rpmrel rpmarch <<< "$metadata"
+    [[ "$name" == "$PACKAGE_NAME" && "$rpmver" == "$version" &&
+       "$rpmrel" == "$release" && "$rpmarch" == "$arch" ]] || die "RPM metadata does not match selected asset."
+    [[ "$rpmrel" == *".fc$fedora" || "$rpmrel" == *".fc$fedora." ]] || die "RPM targets another Fedora release."
 }
 
+verify_checksums() {
+    local rpm_file="$1" checksums_file="$2" asset_name="$3" api_digest="$4"
+    local expected_sum actual_sum expected_digest
+    expected_sum="$(awk -v name="$asset_name" '
+        NF == 2 {
+            file = $2
+            sub(/^\*/, "", file)
+            sub(/^\.\//, "", file)
+            n = split(file, parts, "/")
+            if (parts[n] == name) {
+                if (length($1) != 64 || $1 !~ /^[[:xdigit:]]+$/) invalid = 1
+                print $1
+                matches++
+            }
+        }
+        END { if (matches != 1 || invalid) exit 1 }
+    ' "$checksums_file")" || die "Expected exactly one valid SHA-256 entry for $asset_name."
+    [[ "$api_digest" =~ ^sha256:[[:xdigit:]]{64}$ ]] || die "GitHub API digest missing or invalid."
+    actual_sum="$(sha256sum "$rpm_file" | awk '{print $1}')"
+    [[ "${actual_sum,,}" == "${expected_sum,,}" ]] || die "SHA256SUMS verification failed."
+    expected_digest="${api_digest#sha256:}"
+    [[ "${expected_digest,,}" == "${actual_sum,,}" ]] || die "GitHub API digest mismatch."
+}
 show_status() {
-    local release version current fedora arch asset_name asset_size asset_size_human
+    local release version current fedora arch asset asset_name asset_size asset_size_human candidate_release
+    local epoch installed_ver installed_rel comparison
     step "Checking the latest stable Claude Desktop release on GitHub"
     release="$(latest_release)" || die "Unable to query the latest GitHub release."
-    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"${release}")" || die "GitHub response has no valid release tag."
-    current="$(installed_version)"
+    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"$release")" || die "Invalid GitHub release tag."
+    current="$(installed_label)"
     read -r fedora arch < <(platform)
-    asset_name="${PACKAGE_NAME}-${version}-1.fc${fedora}.${arch}.rpm"
-    asset_size="$(jq -er --arg name "${asset_name}" '.assets[] | select(.name == $name) | .size' <<<"${release}")" \
-        || die "GitHub release does not contain the expected RPM asset: ${asset_name}."
-    [[ "${asset_size}" =~ ^[0-9]+$ ]] || die "GitHub returned an invalid size for ${asset_name}."
-    asset_size_human="$(numfmt --to=iec-i --suffix=B "${asset_size}")"
-    if [[ -z "${current}" ]]; then
-        printf 'Claude Desktop is not installed. Latest available version: %s\n' "${version}"
-    elif [[ "${current}" == "${version}" ]]; then
-        printf 'Claude Desktop is up to date: %s\n' "${current}"
-    elif version_is_newer "${version}" "${current}"; then
-        printf 'Update available: %s -> %s\n' "${current}" "${version}"
+    asset="$(select_asset "$release" "$version" "$fedora" "$arch")" || die "No unique matching RPM asset."
+    asset_name="$(jq -er '.name' <<<"$asset")"
+    asset_size="$(jq -er '.size' <<<"$asset")"
+    candidate_release="$(asset_release "$asset_name" "$version" "$fedora" "$arch")" || die "Invalid RPM asset filename."
+    [[ "$asset_size" =~ ^[0-9]+$ ]] || die "Invalid asset size."
+    asset_size_human="$(numfmt --to=iec-i --suffix=B "$asset_size")"
+    if [[ -z "$current" ]]; then
+        printf 'Claude Desktop is not installed. Latest available: %s-%s\n' "$version" "$candidate_release"
     else
-        printf 'Installed version: %s (latest stable release: %s)\n' "${current}" "${version}"
+        read -r epoch installed_ver installed_rel <<<"$current"
+        comparison="$(rpm_label_compare 0 "$version" "$candidate_release" "$epoch" "$installed_ver" "$installed_rel")"
+        if [[ "$comparison" -gt 0 ]]; then
+            printf 'Update available: installed %s:%s-%s -> latest %s-%s\n' "$epoch" "$installed_ver" "$installed_rel" "$version" "$candidate_release"
+        elif [[ "$comparison" -eq 0 ]]; then
+            printf 'Claude Desktop is up to date: %s-%s\n' "$version" "$candidate_release"
+        else
+            printf 'Installed RPM is newer than latest stable release: %s\n' "$current"
+        fi
     fi
-    printf 'Download size for Fedora %s / %s: %s (%s bytes)\n' "${fedora}" "${arch}" "${asset_size_human}" "${asset_size}"
+    printf 'Download size for Fedora %s / %s: %s (%s bytes)\n' "$fedora" "$arch" "$asset_size_human" "$asset_size"
 }
 
 install_or_update() {
-    local mode="$1" fedora arch release version current asset_name api_digest asset_size asset_size_human
-    local rpm_path checksums_path rpm_url checksums_url expected_sum actual_sum expected_digest
+    local mode="$1" fedora arch release version current asset asset_name api_digest asset_size asset_size_human candidate_release
+    local rpm_path rpm_tmp checksums_path rpm_url checksums_url expected_sum actual_sum expected_digest
 
     step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
@@ -98,7 +169,7 @@ install_or_update() {
             log "Claude Desktop is already up to date. Nothing to do."
             return 0
         fi
-        if ! version_is_newer "${version}" "${current}"; then
+        if ! version_is_newer "$version" "$candidate_release" "$current"; then
             if [[ "${mode}" == "install" ]]; then
                 log "Installed version ${current} is newer than latest stable ${version}; leaving it unchanged."
                 return 0
@@ -110,64 +181,40 @@ install_or_update() {
         log "Claude Desktop is not installed; a fresh installation will be performed."
     fi
 
-    asset_name="${PACKAGE_NAME}-${version}-1.fc${fedora}.${arch}.rpm"
     step "Selecting the RPM package for this system"
-    log "Expected release asset: ${asset_name}"
-    jq -e --arg name "${asset_name}" '.assets[] | select(.name == $name)' <<<"${release}" >/dev/null \
-        || die "Release ${version} does not contain required asset: ${asset_name}"
-
-    api_digest="$(jq -r --arg name "${asset_name}" '.assets[] | select(.name == $name) | .digest // empty' <<<"${release}")"
-    asset_size="$(jq -er --arg name "${asset_name}" '.assets[] | select(.name == $name) | .size' <<<"${release}")" \
-        || die "GitHub release metadata does not include the size of ${asset_name}."
+    asset="$(select_asset "$release" "$version" "$fedora" "$arch")" || die "No unique matching RPM asset."
+    asset_name="$(jq -er '.name' <<<"$asset")"
+    api_digest="$(jq -r '.digest // empty' <<<"$asset")"
+    candidate_release="$(asset_release "$asset_name" "$version" "$fedora" "$arch")" || die "Invalid RPM asset filename."
+    asset_size="$(jq -er '.size' <<<"$asset")" || die "Missing RPM asset size."
     [[ "${asset_size}" =~ ^[0-9]+$ ]] || die "GitHub returned an invalid asset size for ${asset_name}."
     asset_size_human="$(numfmt --to=iec-i --suffix=B "${asset_size}")"
     install -d -m0755 "${WORK_DIR}"
-    rpm_path="${WORK_DIR}/${asset_name}"
-    checksums_path="${WORK_DIR}/SHA256SUMS"
+    TEMP_DIR="$(mktemp -d "$WORK_DIR/.download.XXXXXXXX")"
+    rpm_path="$WORK_DIR/$asset_name"
+    rpm_tmp="$TEMP_DIR/$asset_name.part"
+    checksums_path="$TEMP_DIR/SHA256SUMS"
     rpm_url="${RELEASE_BASE}/v${version}/${asset_name}"
     checksums_url="${RELEASE_BASE}/v${version}/SHA256SUMS"
 
     step "Downloading the release checksums"
     log "Source: ${checksums_url}"
     curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar \
-        "${checksums_url}" -o "${checksums_path}"
+        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" "${checksums_url}" -o "${checksums_path}"
 
     step "Downloading Claude Desktop ${version}"
     log "Package size: ${asset_size_human} (${asset_size} bytes)."
     log "Saving package to: ${rpm_path}"
     curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar \
-        "${rpm_url}" -o "${rpm_path}"
+        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" "${rpm_url}" -o "$rpm_tmp"
     log "RPM download finished."
 
     step "Verifying the downloaded RPM"
-    expected_sum="$(awk -v name="${asset_name}" '
-        {
-            file = $2
-            sub(/^\*/, "", file)
-            sub(/^\.\//, "", file)
-            count = split(file, path_parts, "/")
-            file = path_parts[count]
-            if (file == name) {
-                print $1
-                matches++
-            }
-        }
-        END {
-            if (matches != 1) exit 1
-        }
-    ' "${checksums_path}")" || die "Expected exactly one SHA-256 entry for ${asset_name} in SHA256SUMS."
-    [[ "${expected_sum}" =~ ^[[:xdigit:]]{64}$ ]] || die "No valid SHA-256 entry found for ${asset_name}."
-    actual_sum="$(sha256sum "${rpm_path}" | awk '{print $1}')"
-    [[ "${actual_sum,,}" == "${expected_sum,,}" ]] || die "SHA-256 verification failed for ${asset_name}."
-    log "SHA-256 checksum matches the published SHA256SUMS file."
-
-    if [[ -n "${api_digest}" ]]; then
-        expected_digest="${api_digest#sha256:}"
-        [[ "${expected_digest,,}" == "${actual_sum,,}" ]] || die "GitHub API asset digest does not match downloaded RPM."
-        log "GitHub API asset digest also matches."
-    else
-        log "GitHub did not provide an API asset digest; SHA256SUMS verification succeeded."
-    fi
+    verify_checksums "$rpm_tmp" "$checksums_path" "$asset_name" "$api_digest"
+    validate_rpm "$rpm_tmp" "$version" "$candidate_release" "$fedora" "$arch"
+    chmod 0644 "$rpm_tmp"
+    mv -f -- "$rpm_tmp" "$rpm_path"
+    log "Checksums and RPM metadata verified."
 
     step "Installing Claude Desktop with DNF"
     log "DNF will now resolve dependencies and run the RPM transaction. This may take a few minutes."
@@ -195,12 +242,24 @@ main() {
     case "${1:-help}" in
         install|update)
             [[ "${EUID}" -eq 0 ]] || die "Run this command with sudo."
+            (
+            exec 9<>"$LOCK_FILE"
+            flock -n 9 || die "Another operation is already running."
             install_or_update "$1"
+        )
             ;;
-        check) show_status ;;
+        check)
+            (
+                exec 9<>"$LOCK_FILE"
+                flock -s 9
+                show_status
+            )
+            ;;
         help|-h|--help) usage ;;
         *) usage >&2; die "Unknown command: $1" ;;
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

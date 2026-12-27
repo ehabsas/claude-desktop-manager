@@ -1,12 +1,15 @@
 name: Build and publish Claude Desktop Manager
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     paths:
       - "bin/**"
       - "packaging/**"
       - "systemd/**"
+      - "tests/**"
       - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
@@ -25,7 +28,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build and validate noarch RPM
+    name: Build, lint, and test noarch RPM
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -40,12 +43,15 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/work" \
             -w /work \
             fedora:45 bash -euxo pipefail -c '
-              dnf -y install bash coreutils curl dnf-plugins-core findutils jq make rpm-build rpmdevtools systemd-rpm-macros
-              bash -n bin/claude-desktop-manager
+              dnf -y install bash coreutils curl dnf-plugins-core findutils jq make python3-rpm rpm-build rpmdevtools ShellCheck systemd-rpm-macros util-linux
+              bash -n bin/claude-desktop-manager tests/test-manager.sh
+              shellcheck -S warning bin/claude-desktop-manager tests/test-manager.sh
+              bash tests/test-manager.sh
               mkdir -p rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
               install -m0755 bin/claude-desktop-manager rpmbuild/SOURCES/claude-desktop-manager
               install -m0644 systemd/claude-desktop-manager.service rpmbuild/SOURCES/
               install -m0644 systemd/claude-desktop-manager.timer rpmbuild/SOURCES/
+              install -m0644 systemd/claude-desktop-manager.conf rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
               rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
               mapfile -t rpms < <(find rpmbuild/RPMS -type f -name "*.rpm")
@@ -55,6 +61,7 @@ jobs:
               test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
               rpm -qp --requires "${rpms[0]}" | sort
               rpm -qpl "${rpms[0]}" | sort
+              rpm -qp --scripts "${rpms[0]}"
               cp "${rpms[0]}" "${srpms[0]}" /work/dist/
               cd /work
               sha256sum dist/* > dist/SHA256SUMS

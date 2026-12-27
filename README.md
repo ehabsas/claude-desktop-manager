@@ -10,8 +10,6 @@ A lightweight, architecture-independent Fedora RPM that installs and updates Cla
 
 ## Install
 
-Enable the COPR repository, then install the manager:
-
     sudo dnf copr enable ehabsas/claude-desktop-manager
     sudo dnf install claude-desktop-manager
 
@@ -35,6 +33,18 @@ Disable it:
 
 ## Security
 
-The manager queries the latest stable GitHub Release, selects the RPM matching Fedora and CPU architecture, verifies SHA256SUMS and the GitHub asset digest when available, then installs through DNF. It does not unpack application files manually.
+- Compares complete RPM Epoch-Version-Release labels, not lexical version strings, and refuses downgrades.
+- Selects exactly one RPM matching Fedora and architecture, then verifies the RPM internal name, version, release, architecture, and Fedora target.
+- Requires both a unique matching SHA256SUMS entry and the GitHub Releases API asset digest. If the API digest is missing or either digest differs, installation stops; SHA256SUMS alone is not treated as an independent trust anchor.
+- Downloads into a private temporary directory and atomically moves the verified RPM into the cache.
+- Uses connection/transfer timeouts and a shared advisory lock to prevent overlapping CLI and timer operations.
+- Installs through DNF; application files are never unpacked manually.
+
+## Tests
+
+Run the regression suite on Fedora 44 or 45:
+
+    sudo dnf install bash coreutils jq python3-rpm util-linux
+    bash tests/test-manager.sh
 
 This repository packages only the manager. The application RPMs are built and published by https://github.com/ehabsas/claude-desktop.

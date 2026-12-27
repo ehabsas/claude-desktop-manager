@@ -91,7 +91,7 @@ assert_eq "$(wc -l < "$DNF_LOG")" "1" "newer installed EVR is a no-op and never 
 
 if [[ "$EUID" -eq 0 ]]; then
     require_tools() { :; }
-    ensure_lock_file() { :; }
+    with_operation_lock() { install_or_update "$1"; }
     install_or_update() { DISPATCHED_MODE="$1"; }
     DISPATCHED_MODE=""
     main install

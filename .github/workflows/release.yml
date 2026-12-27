@@ -37,12 +37,12 @@ jobs:
           persist-credentials: false
       - name: Build RPM and SRPM in Fedora 45
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           mkdir -p dist
           docker run --rm \
             -v "${GITHUB_WORKSPACE}:/work" \
             -w /work \
-            fedora:45 bash -euxo pipefail -c '
+            fedora:45 bash -euo pipefail -c '
               dnf -y install bash coreutils curl dnf-plugins-core findutils jq make python3-rpm rpm-build rpmdevtools ShellCheck systemd-rpm-macros util-linux
               bash -n bin/claude-desktop-manager tests/test-manager.sh
               shellcheck -S warning bin/claude-desktop-manager tests/test-manager.sh
@@ -95,7 +95,6 @@ jobs:
           MANUAL_PUBLISH: ${{ inputs.publish_copr }}
         run: |
           set -euo pipefail
-
           spec="packaging/claude-desktop-manager.spec"
           read_spec_field() {
             local ref="$1"
@@ -109,31 +108,27 @@ jobs:
                   exit
                 }'
           }
-
           version="$(read_spec_field HEAD Version)"
           raw_release="$(read_spec_field HEAD Release)"
-          release="$(printf '%s' "${raw_release}" | sed 's/%{?dist}//g')"
-          test -n "${version}" && test -n "${raw_release}" && test -n "${release}"
-
+          release="$(printf '%s' "$raw_release" | sed 's/%{?dist}//g')"
+          test -n "$version" && test -n "$raw_release" && test -n "$release"
           publish=false
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
-            [[ "${MANUAL_PUBLISH}" == "true" ]] && publish=true
-          elif [[ "${BEFORE_SHA}" =~ ^[0-9a-f]{40}$ ]] &&
-               git cat-file -e "${BEFORE_SHA}:${spec}" 2>/dev/null; then
-            old_version="$(read_spec_field "${BEFORE_SHA}" Version)"
-            old_release="$(read_spec_field "${BEFORE_SHA}" Release)"
-            if [[ "${version}" != "${old_version}" || "${raw_release}" != "${old_release}" ]]; then
+          if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$MANUAL_PUBLISH" == true ]] && publish=true
+          elif [[ "$BEFORE_SHA" =~ ^[0-9a-f]{40}$ ]] && git cat-file -e "$BEFORE_SHA:$spec" 2>/dev/null; then
+            old_version="$(read_spec_field "$BEFORE_SHA" Version)"
+            old_release="$(read_spec_field "$BEFORE_SHA" Release)"
+            if [[ "$version" != "$old_version" || "$raw_release" != "$old_release" ]]; then
               publish=true
             fi
           else
             echo "Previous spec revision unavailable; refusing automatic COPR submission."
           fi
-
-          echo "Package version: ${version}-${release}"
-          echo "COPR publishing requested: ${publish}"
-          echo "version=${version}" >> "${GITHUB_OUTPUT}"
-          echo "release=${release}" >> "${GITHUB_OUTPUT}"
-          echo "publish=${publish}" >> "${GITHUB_OUTPUT}"
+          echo "Package version: $version-$release"
+          echo "COPR publishing requested: $publish"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   publish-copr:
     name: Submit new package version to COPR
@@ -155,24 +150,28 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm \
-            -e COPR_CONFIG="${COPR_CONFIG}" \
-            -e PACKAGE_VERSION="${PACKAGE_VERSION}" \
-            -e PACKAGE_RELEASE="${PACKAGE_RELEASE}" \
+            -e COPR_CONFIG \
+            -e PACKAGE_VERSION \
+            -e PACKAGE_RELEASE \
             -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
-            fedora:45 bash -euxo pipefail -c '
+            fedora:45 bash -euo pipefail -c '
               dnf -y install copr-cli curl jq
               install -d -m0700 /root/.config
-              printf "%s\n" "${COPR_CONFIG}" > /root/.config/copr
+              printf "%s\n" "$COPR_CONFIG" > /root/.config/copr
               chmod 0600 /root/.config/copr
-
               builds="$(curl --fail --silent --show-error \
                 "https://copr.fedorainfracloud.org/api_3/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
-              expected="${PACKAGE_VERSION}-${PACKAGE_RELEASE}"
-              if jq -e --arg name "claude-desktop-manager" --arg expected "${expected}"                 "any(.builds[]?; .source_package.name == \$name and (.source_package.version | startswith(\$expected)) and (.state == \"succeeded\" or .state == \"pending\" or .state == \"starting\" or .state == \"running\"))"                 <<< "${builds}" >/dev/null; then
-                echo "COPR already contains an active or successful build for ${expected}; skipping duplicate submission."
+              expected="$PACKAGE_VERSION-$PACKAGE_RELEASE"
+              if jq -e --arg name "claude-desktop-manager" --arg expected "$expected" "
+                any(.builds[]?;
+                  .source_package.name == \\\\$name and
+                  ((.source_package.version // \\"\\") | sub(\\"\\\\\\\\.fc[0-9]+$\\"; \\"\\")) == \\\\$expected and
+                  (.state == \\"succeeded\\" or .state == \\"pending\\" or .state == \\"starting\\" or .state == \\"running\\")
+                )
+              " <<< "$builds" >/dev/null; then
+                echo "COPR already contains an active or successful build for $expected; skipping duplicate submission."
                 exit 0
               fi
-
               mapfile -t srpms < <(find /dist -maxdepth 1 -type f -name "*.src.rpm")
               test "${#srpms[@]}" -eq 1
               copr-cli build --nowait \
@@ -183,4 +182,3 @@ jobs:
       - name: Explain skipped COPR publishing
         if: ${{ env.COPR_CONFIG == '' }}
         run: echo 'COPR_CONFIG secret is not configured; RPM build succeeded but publishing was skipped.'
-    

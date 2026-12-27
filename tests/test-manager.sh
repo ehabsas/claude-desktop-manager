@@ -13,6 +13,7 @@ release_json='{"tag_name":"v1.2.3","assets":[{"name":"claude-desktop-1.2.3-7.fc4
 asset="$(select_asset "$release_json" 1.2.3 45 x86_64)"
 assert_eq "$(jq -r '.name' <<<"$asset")" "claude-desktop-1.2.3-7.fc45.x86_64.rpm" "selects Fedora and architecture asset"
 assert_eq "$(asset_release "$(jq -r '.name' <<<"$asset")" 1.2.3 45 x86_64)" "7.fc45" "extracts full RPM Release dynamically"
+assert_eq "$(asset_release "claude-desktop-1.2.3-7.2.fc45.x86_64.rpm" 1.2.3 45 x86_64)" "7.2.fc45" "accepts independent packaging revision in RPM Release"
 if select_asset '{"assets":[]}' 1.2.3 45 x86_64 >/dev/null 2>&1; then fail "rejects missing asset"; else pass "rejects missing asset"; fi
 duplicate='{"assets":[{"name":"claude-desktop-1.2.3-1.fc45.x86_64.rpm"},{"name":"claude-desktop-1.2.3-2.fc45.x86_64.rpm"}]}'
 if select_asset "$duplicate" 1.2.3 45 x86_64 >/dev/null 2>&1; then fail "rejects ambiguous assets"; else pass "rejects ambiguous assets"; fi

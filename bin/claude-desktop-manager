@@ -207,17 +207,21 @@ Commands:
   help      Show this help.
 EOF
 }
+with_operation_lock() {
+    ensure_lock_file
+    (
+        exec 9<>"$LOCK_FILE"
+        flock -n 9 || die "Another operation is already running."
+        install_or_update "$1"
+    )
+}
+
 main() {
     require_tools
     case "${1:-help}" in
         install|update)
             [[ "$EUID" -eq 0 ]] || die "Run this command with sudo."
-            ensure_lock_file
-            (
-                exec 9<>"$LOCK_FILE"
-                flock -n 9 || die "Another operation is already running."
-                install_or_update "$1"
-            )
+            with_operation_lock "$1"
             ;;
         check) show_status ;;
         help|-h|--help) usage ;;

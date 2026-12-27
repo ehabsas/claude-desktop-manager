@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        3%{?dist}
+Release:        4%{?dist}
 Summary:        Installer and updater for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        MIT
@@ -38,6 +38,7 @@ install -Dpm0755 %{SOURCE0} %{buildroot}%{_bindir}/claude-desktop-manager
 install -Dpm0644 %{SOURCE1} %{buildroot}%{_unitdir}/claude-desktop-manager.service
 install -Dpm0644 %{SOURCE2} %{buildroot}%{_unitdir}/claude-desktop-manager.timer
 install -Dpm0644 %{SOURCE3} %{buildroot}%{_tmpfilesdir}/claude-desktop-manager.conf
+install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 
 %post
 %systemd_post claude-desktop-manager.service claude-desktop-manager.timer
@@ -54,8 +55,16 @@ install -Dpm0644 %{SOURCE3} %{buildroot}%{_tmpfilesdir}/claude-desktop-manager.c
 %{_unitdir}/claude-desktop-manager.service
 %{_unitdir}/claude-desktop-manager.timer
 %{_tmpfilesdir}/claude-desktop-manager.conf
+%dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Sun Dec 27 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-4
+- Fix install/update release ordering and prevent downgrades.
+- Validate root-owned cache and private root-only lock file.
+- Keep downloaded RPMs in a private temporary directory and remove them after installation.
+- Validate release and asset filenames before using them as paths.
+- Expand regression coverage for install/update execution and no-op cases.
+
 * Sun Dec 27 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-3
 - Compare complete RPM Epoch-Version-Release labels before updating.
 - Discover the matching Fedora/architecture RPM and validate its metadata.

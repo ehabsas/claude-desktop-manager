@@ -164,9 +164,9 @@ jobs:
               expected="$PACKAGE_VERSION-$PACKAGE_RELEASE"
               if jq -e --arg name "claude-desktop-manager" --arg expected "$expected" "
                 any(.builds[]?;
-                  .source_package.name == \\\\$name and
-                  ((.source_package.version // \\"\\") | sub(\\"\\\\\\\\.fc[0-9]+$\\"; \\"\\")) == \\\\$expected and
-                  (.state == \\"succeeded\\" or .state == \\"pending\\" or .state == \\"starting\\" or .state == \\"running\\")
+                  .source_package.name == \$name and
+                  ((.source_package.version // \"\") | sub(\"\\.fc[0-9]+$\"; \"\")) == \$expected and
+                  (.state == \"succeeded\" or .state == \"pending\" or .state == \"starting\" or .state == \"running\")
                 )
               " <<< "$builds" >/dev/null; then
                 echo "COPR already contains an active or successful build for $expected; skipping duplicate submission."

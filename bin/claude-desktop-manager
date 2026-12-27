@@ -210,6 +210,8 @@ EOF
 with_operation_lock() {
     ensure_lock_file
     (
+        # Subshells do not inherit the EXIT trap, so set the cleanup here.
+        trap '[[ -z "$TEMP_DIR" || ! -d "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"' EXIT
         exec 9<>"$LOCK_FILE"
         flock -n 9 || die "Another operation is already running."
         install_or_update "$1"

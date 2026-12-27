@@ -5,9 +5,7 @@ A lightweight, architecture-independent Fedora RPM that installs and updates Cla
 ## Supported platforms
 
 - Fedora 44 and Fedora 45
-- x86_64 and aarch64 for runtime application RPM selection.
-- The manager RPM is noarch.
-- The current COPR publishing workflow builds x86_64 chroots only. aarch64 COPR publishing is not enabled until those chroots are activated in the COPR project.
+- The manager RPM is architecture-independent (**noarch**).
 
 ## Install
 

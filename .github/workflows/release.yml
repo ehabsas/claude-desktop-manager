@@ -165,7 +165,7 @@ jobs:
               if jq -e --arg name "claude-desktop-manager" --arg expected "$expected" "
                 any(.builds[]?;
                   .source_package.name == \$name and
-                  ((.source_package.version // \"\") | sub(\"\\.fc[0-9]+$\"; \"\")) == \$expected and
+                  ((.source_package.version // \"\") | sub(\"\\\\.fc[0-9]+$\"; \"\")) == \$expected and
                   (.state == \"succeeded\" or .state == \"pending\" or .state == \"starting\" or .state == \"running\")
                 )
               " <<< "$builds" >/dev/null; then

@@ -84,7 +84,7 @@ asset_release() {
     [[ "$name" == "$prefix"*"$suffix" ]] || return 1
     name="${name#"$prefix"}"
     name="${name%"$suffix"}"
-    printf '%s\n' "$name"
+    printf '%s.fc%s\n' "$name" "$fedora"
 }
 validate_rpm() {
     local file="$1" version="$2" release="$3" fedora="$4" arch="$5" metadata

@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        Installer and updater for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        MIT
@@ -58,6 +58,9 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Sun Dec 27 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-5
+- Remove the temporary download directory after every operation.
+
 * Sun Dec 27 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-4
 - Fix install/update release ordering and prevent downgrades.
 - Validate root-owned cache and private root-only lock file.

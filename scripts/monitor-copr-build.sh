@@ -67,6 +67,9 @@ echo "COPR build: https://copr.fedorainfracloud.org/coprs/build/$build_id"
 consecutive_api_errors=0
 
 for attempt in $(seq 1 600); do
+  if (( attempt == 1 || attempt % 10 == 0 )); then
+    echo "Waiting for COPR build $build_id (poll $attempt/600)."
+  fi
   if response="$(curl --fail --silent --show-error \
     "$api/build-chroot/list/?build_id=$build_id" 2>/dev/null)"; then
     consecutive_api_errors=0

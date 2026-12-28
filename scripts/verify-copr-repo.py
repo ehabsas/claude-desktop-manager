@@ -333,7 +333,7 @@ def decompress_metadata(metadata, metadata_url, deadline=None):
         command,
         metadata,
         deadline,
-        input_suffix=suffix,
+        input_suffix="." + suffix.rsplit(".", 1)[-1],
         input_path=input_path,
     )
 

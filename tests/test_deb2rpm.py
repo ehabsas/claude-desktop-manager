@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Ehab El-Gedawy
+import contextlib
 import io
 import tarfile
 import tempfile
 import subprocess
 import shutil
+import gzip
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +18,9 @@ from scripts.deb2rpm import (
     validate_data_archive,
     convert_debian_dependencies,
     control_fields,
+    decompress_data_archive,
+    extract_changelog,
+    filter_data_archive,
     resolve_fedora_package,
     rpm_architecture,
     rpm_changelog,
@@ -69,6 +74,142 @@ class DebianMetadataTests(unittest.TestCase):
             names = validate_data_archive(archive_path)
         self.assertIn("usr/share/claude-desktop/", names)
         self.assertIn("usr/share/claude-desktop/app", names)
+
+    def test_supported_compressed_archive_formats_are_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            variants = (
+                ("payload.tar.gz", "w:gz"),
+                ("payload.tar.bz2", "w:bz2"),
+                ("payload.tar.xz", "w:xz"),
+            )
+            for filename, mode in variants:
+                archive_path = directory / filename
+                with tarfile.open(archive_path, mode) as archive:
+                    payload = b"bounded payload"
+                    member = tarfile.TarInfo("usr/share/claude-desktop/readme")
+                    member.size = len(payload)
+                    archive.addfile(member, io.BytesIO(payload))
+                with self.subTest(filename=filename):
+                    self.assertIn(
+                        "usr/share/claude-desktop/readme",
+                        validate_data_archive(archive_path),
+                    )
+
+            raw_tar = directory / "payload.tar"
+            with tarfile.open(raw_tar, "w") as archive:
+                payload = b"lzma and zstd payload"
+                member = tarfile.TarInfo("usr/share/claude-desktop/readme")
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+
+            if shutil.which("xz"):
+                lzma_archive = directory / "payload.tar.lzma"
+                with lzma_archive.open("wb") as output:
+                    subprocess.run(
+                        ["xz", "--format=lzma", "-c", str(raw_tar)],
+                        check=True,
+                        stdout=output,
+                    )
+                self.assertIn(
+                    "usr/share/claude-desktop/readme",
+                    validate_data_archive(lzma_archive),
+                )
+
+            if shutil.which("zstd"):
+                zstd_archive = directory / "payload.tar.zst"
+                with zstd_archive.open("wb") as output:
+                    subprocess.run(["zstd", "-q", "-c", str(raw_tar)], check=True, stdout=output)
+                self.assertIn(
+                    "usr/share/claude-desktop/readme",
+                    validate_data_archive(zstd_archive),
+                )
+
+    def test_archive_decompression_enforces_output_limit_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar.gz"
+            source.write_bytes(b"compressed")
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_OUTPUT_SIZE", 4):
+                def oversized_output(_command, **kwargs):
+                    kwargs["stdout"].write(b"12345")
+                    return SimpleNamespace(returncode=0)
+
+                with tempfile.TemporaryFile() as destination:
+                    with patch("scripts.deb2rpm.subprocess.run", side_effect=oversized_output):
+                        with self.assertRaisesRegex(RuntimeError, "decompressed output exceeds"):
+                            decompress_data_archive(source, destination)
+                    destination.seek(0, 2)
+                    self.assertEqual(destination.tell(), 0)
+
+    def test_archive_decompression_timeout_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar.xz"
+            source.write_bytes(b"compressed")
+            with tempfile.TemporaryFile() as destination:
+                destination.write(b"stale")
+                with patch(
+                    "scripts.deb2rpm.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired(["xz", "-d"], 300),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "decompression exceeded"):
+                        decompress_data_archive(source, destination)
+                destination.seek(0, 2)
+                self.assertEqual(destination.tell(), 0)
+
+    def test_archive_member_count_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w") as archive:
+                for name in ("usr/share/one", "usr/share/two"):
+                    member = tarfile.TarInfo(name)
+                    archive.addfile(member, io.BytesIO(b""))
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_MEMBERS", 1):
+                with self.assertRaisesRegex(RuntimeError, "exceeds the 1-member limit"):
+                    validate_data_archive(source)
+
+    def test_pax_extended_header_size_is_limited_before_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w", format=tarfile.PAX_FORMAT) as archive:
+                member = tarfile.TarInfo("usr/share/readme")
+                member.pax_headers = {"comment": "x" * 512}
+                archive.addfile(member)
+
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_METADATA_SIZE", 128):
+                with self.assertRaisesRegex(RuntimeError, "extended header exceeds"):
+                    validate_data_archive(source)
+
+    def test_gnu_longname_header_size_is_limited_before_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w", format=tarfile.GNU_FORMAT) as archive:
+                archive.addfile(tarfile.TarInfo("a" * 300))
+
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_METADATA_SIZE", 128):
+                with self.assertRaisesRegex(RuntimeError, "extended header exceeds"):
+                    validate_data_archive(source)
+
+    def test_archive_member_path_length_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w", format=tarfile.PAX_FORMAT) as archive:
+                archive.addfile(tarfile.TarInfo("usr/share/" + "a" * 40))
+
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_PATH_SIZE", 32):
+                with self.assertRaisesRegex(RuntimeError, "member path exceeds"):
+                    validate_data_archive(source)
+
+    def test_compressed_changelog_output_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar.gz"
+            compressed = gzip.compress(b"changelog entry " * 20)
+            with tarfile.open(source, "w:gz") as archive:
+                member = tarfile.TarInfo("usr/share/doc/claude-desktop/changelog.gz")
+                member.size = len(compressed)
+                archive.addfile(member, io.BytesIO(compressed))
+            with patch("scripts.deb2rpm.MAX_CHANGELOG_SIZE", 128):
+                with self.assertRaisesRegex(RuntimeError, "Decompressed DEB changelog exceeds"):
+                    extract_changelog(source)
 
     def test_tar_directory_listing_keeps_trailing_slash(self):
         member = __import__("tarfile").TarInfo("usr/share")
@@ -133,6 +274,122 @@ class DebianMetadataTests(unittest.TestCase):
         member.type = __import__("tarfile").CHRTYPE
         with self.assertRaisesRegex(RuntimeError, "Unsupported special file"):
             validate_tar_member(member)
+
+    def test_filter_skips_macro_and_control_character_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            unsafe_names = [
+                "usr/share/%{danger}",
+                "usr/share/%(touch /tmp/rpm-path-pwned)",
+                "usr/share/bad\nname",
+                "usr/share/bad\tname",
+            ]
+            with tarfile.open(source, "w") as archive:
+                for name in unsafe_names:
+                    payload = b"untrusted"
+                    member = tarfile.TarInfo(name)
+                    member.size = len(payload)
+                    archive.addfile(member, io.BytesIO(payload))
+                safe = tarfile.TarInfo("usr/share/claude-desktop/readme")
+                safe.size = 4
+                archive.addfile(safe, io.BytesIO(b"safe"))
+            warning_output = io.StringIO()
+            with contextlib.redirect_stderr(warning_output):
+                listing = filter_data_archive(source, destination)
+            self.assertIn("Skipping DEB archive entry", warning_output.getvalue())
+            self.assertEqual(listing, ["usr/share/claude-desktop/readme"])
+            with tarfile.open(destination, "r:gz") as archive:
+                self.assertEqual(archive.getnames(), ["usr/share/claude-desktop/readme"])
+
+    def test_filter_fails_closed_for_unsafe_usr_bin_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/bin/bad%{launcher}")
+            member.type = tarfile.SYMTYPE
+            member.linkname = "../lib/claude-desktop/claude"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    def test_filter_fails_closed_for_unsafe_usr_lib_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/lib/claude-desktop/bad%{library-link}")
+            member.type = tarfile.SYMTYPE
+            member.linkname = "claude"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    def test_filter_fails_closed_for_unsafe_desktop_entry_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/share/applications/claude-desktop%{launcher}.desktop")
+            member.type = tarfile.SYMTYPE
+            member.linkname = "../../lib/claude-desktop/launcher.desktop"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    def test_filter_fails_closed_for_unsafe_usr_lib_hardlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            target = tarfile.TarInfo("usr/share/claude-desktop/target")
+            target.size = 3
+            link = tarfile.TarInfo("usr/lib/claude-desktop/bad%{hardlink}")
+            link.type = tarfile.LNKTYPE
+            link.linkname = "usr/share/claude-desktop/target"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(target, io.BytesIO(b"app"))
+                archive.addfile(link)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    def test_filter_fails_closed_for_unsafe_executable_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/lib/claude-desktop/%{main-binary}")
+            member.mode = 0o755
+            member.size = 3
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member, io.BytesIO(b"app"))
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    @unittest.skipUnless(shutil.which("rpmspec"), "rpmspec is not installed")
+    def test_filtered_paths_cannot_execute_rpm_macros(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            marker = Path(directory) / "macro-executed"
+            member = tarfile.TarInfo(f"usr/share/%(touch {marker})")
+            member.size = 1
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member, io.BytesIO(b"x"))
+            listing = filter_data_archive(source, destination)
+            spec = Path(directory) / "filtered.spec"
+            files = "\n".join(rpm_file_entries(listing, "claude-desktop"))
+            spec.write_text(
+                "Name: filtered-test\nVersion: 1\nRelease: 1\nSummary: test\n"
+                "License: MIT\n%description\nTest\n%prep\n%build\n"
+                "%install\nmkdir -p %{buildroot}\n%files\n" + files + "\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["rpmspec", "-P", str(spec)], check=False,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(marker.exists())
 
     def test_rpm_file_list_does_not_claim_shared_parent_directories(self):
         entries = rpm_file_entries(

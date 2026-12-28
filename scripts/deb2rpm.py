@@ -5,16 +5,199 @@
 
 import argparse
 import gzip
+import io
 import posixpath
 import re
+import resource
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+from typing import NamedTuple
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 ARCHIVE_SUFFIXES = (".tar.zst", ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.lzma", ".tar")
+MAX_DEB_FILE_SIZE = 1024 * 1024 * 1024
+MAX_ARCHIVE_OUTPUT_SIZE = 2 * 1024 * 1024 * 1024
+MAX_ARCHIVE_MEMBERS = 100_000
+MAX_ARCHIVE_METADATA_SIZE = 64 * 1024
+MAX_ARCHIVE_PATH_SIZE = 4096
+ARCHIVE_PROCESSING_TIMEOUT_SECONDS = 300
+ARCHIVE_READ_CHUNK_SIZE = 1024 * 1024
+MAX_CHANGELOG_SIZE = 4 * 1024 * 1024
+CHANGELOG_TIMEOUT_SECONDS = 30
+
+ARCHIVE_DECOMPRESSORS = {
+    ".tar.zst": ("zstd", "-q", "-d", "-c"),
+    ".tar.xz": ("xz", "-d", "-c"),
+    ".tar.gz": ("gzip", "-d", "-c"),
+    ".tar.bz2": ("bzip2", "-d", "-c"),
+    ".tar.lzma": ("xz", "--format=lzma", "-d", "-c"),
+}
+
+
+class BoundedTarInfo(tarfile.TarInfo):
+    """Reject oversized extension headers before tarfile reads them into memory."""
+
+    def _check_metadata_size(self):
+        if self.size > MAX_ARCHIVE_METADATA_SIZE:
+            raise RuntimeError(
+                "DEB archive extended header exceeds the "
+                f"{MAX_ARCHIVE_METADATA_SIZE}-byte limit"
+            )
+
+    def _proc_pax(self, archive):
+        self._check_metadata_size()
+        return super()._proc_pax(archive)
+
+    def _proc_gnulong(self, archive):
+        self._check_metadata_size()
+        return super()._proc_gnulong(archive)
+
+
+class ArchiveMember(NamedTuple):
+    name: str
+    linkname: str
+    symlink: bool
+    hardlink: bool
+    directory: bool
+    regular: bool
+
+    def issym(self):
+        return self.symlink
+
+    def islnk(self):
+        return self.hardlink
+
+    def isdir(self):
+        return self.directory
+
+    def isfile(self):
+        return self.regular
+
+
+class DeadlineReader:
+    def __init__(self, stream, deadline, timeout_seconds, operation):
+        self.stream = stream
+        self.deadline = deadline
+        self.timeout_seconds = timeout_seconds
+        self.operation = operation
+
+    def read(self, size=-1):
+        check_deadline(self.deadline, self.timeout_seconds, self.operation)
+        data = self.stream.read(size)
+        check_deadline(self.deadline, self.timeout_seconds, self.operation)
+        return data
+
+
+def check_deadline(deadline, timeout_seconds, operation):
+    if deadline is not None and time.monotonic() >= deadline:
+        raise RuntimeError(f"{operation} exceeded the {timeout_seconds}-second timeout")
+
+
+def set_archive_output_limit():
+    _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
+    output_limit = MAX_ARCHIVE_OUTPUT_SIZE
+    if hard_limit != resource.RLIM_INFINITY:
+        output_limit = min(output_limit, hard_limit)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (output_limit, output_limit))
+
+
+def decompress_data_archive(
+    source,
+    destination,
+    *,
+    deadline=None,
+    timeout_seconds=ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+):
+    """Decompress any supported data archive with one output and wall-clock limit."""
+    source = Path(source)
+    if deadline is None:
+        deadline = time.monotonic() + timeout_seconds
+    suffix = next((item for item in ARCHIVE_SUFFIXES if source.name.endswith(item)), None)
+    if suffix is None:
+        raise RuntimeError(f"Unsupported data archive format: {source.name}")
+
+    destination.seek(0)
+    destination.truncate(0)
+    try:
+        if suffix == ".tar":
+            total = 0
+            with source.open("rb") as input_stream:
+                while True:
+                    check_deadline(deadline, timeout_seconds, "DEB data archive processing")
+                    chunk = input_stream.read(
+                        min(ARCHIVE_READ_CHUNK_SIZE, MAX_ARCHIVE_OUTPUT_SIZE + 1 - total)
+                    )
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_ARCHIVE_OUTPUT_SIZE:
+                        raise RuntimeError(
+                            f"DEB data archive exceeds the {MAX_ARCHIVE_OUTPUT_SIZE}-byte output limit: {source}"
+                        )
+                    destination.write(chunk)
+        else:
+            command = [*ARCHIVE_DECOMPRESSORS[suffix], str(source)]
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                check_deadline(deadline, timeout_seconds, "DEB data archive decompression")
+            result = subprocess.run(
+                command,
+                check=False,
+                stdout=destination,
+                stderr=subprocess.DEVNULL,
+                timeout=remaining,
+                preexec_fn=set_archive_output_limit,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    "DEB data archive decompression failed or exceeded the "
+                    f"{MAX_ARCHIVE_OUTPUT_SIZE}-byte output limit: {source}"
+                )
+
+        destination.flush()
+        check_deadline(deadline, timeout_seconds, "DEB data archive decompression")
+        destination.seek(0, 2)
+        output_size = destination.tell()
+        if output_size > MAX_ARCHIVE_OUTPUT_SIZE:
+            raise RuntimeError(
+                f"DEB data archive decompressed output exceeds the "
+                f"{MAX_ARCHIVE_OUTPUT_SIZE}-byte limit: {source}"
+            )
+        destination.seek(0)
+    except subprocess.TimeoutExpired as exc:
+        destination.seek(0)
+        destination.truncate(0)
+        raise RuntimeError(
+            f"DEB data archive decompression exceeded the {timeout_seconds}-second timeout: {source}"
+        ) from exc
+    except FileNotFoundError as exc:
+        destination.seek(0)
+        destination.truncate(0)
+        raise RuntimeError(f"Required command not found: {exc.filename}") from exc
+    except Exception:
+        destination.seek(0)
+        destination.truncate(0)
+        raise
+
+
+def read_limited_stream(stream, limit, deadline, timeout_seconds, operation):
+    chunks = []
+    total = 0
+    while True:
+        check_deadline(deadline, timeout_seconds, operation)
+        chunk = stream.read(min(65536, limit + 1 - total))
+        check_deadline(deadline, timeout_seconds, operation)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise RuntimeError(f"{operation} exceeds the {limit}-byte limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def run(args, *, capture=False, binary=False, timeout=None):
@@ -49,11 +232,19 @@ def safe_rpm_path(name):
         return None
     if name.startswith("/") or any(part in ("", ".", "..") for part in name.split("/")):
         raise RuntimeError(f"Unsafe path in DEB data archive: {name}")
+    if "%" in name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return None
     path = "/" + name
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if any(c.isspace() for c in path) else path
 
 def validate_tar_member(member):
-    """Reject archive entries that can escape the RPM buildroot during extraction."""
+    """Reject unsafe paths and archive entries that can escape the RPM buildroot."""
+    linkname = member.linkname if member.issym() or member.islnk() else ""
+    for value in (member.name, linkname):
+        if len(value.encode("utf-8", errors="surrogateescape")) > MAX_ARCHIVE_PATH_SIZE:
+            raise RuntimeError(
+                f"DEB archive member path exceeds the {MAX_ARCHIVE_PATH_SIZE}-byte limit"
+            )
     safe_rpm_path(member.name)
     if member.issym():
         target = member.linkname
@@ -73,11 +264,12 @@ def validate_tar_member(member):
         raise RuntimeError(f"Unsupported special file in DEB data archive: {member.name}")
 
 
-def validate_archive_members(members):
+def validate_archive_members(members, *, deadline=None):
     """Reject duplicate paths and paths that traverse symlink/non-directory parents."""
     path_types = {}
     symlink_paths = set()
     for member in members:
+        check_deadline(deadline, ARCHIVE_PROCESSING_TIMEOUT_SECONDS, "DEB data archive validation")
         path = posixpath.normpath(member.name)
         if path in ("", "."):
             continue
@@ -99,6 +291,7 @@ def validate_archive_members(members):
         path_types[path] = entry_type
 
     for member in members:
+        check_deadline(deadline, ARCHIVE_PROCESSING_TIMEOUT_SECONDS, "DEB data archive validation")
         path = posixpath.normpath(member.name)
         if path in ("", "."):
             continue
@@ -128,32 +321,128 @@ def archive_listing_name(member):
     return member.name.rstrip("/") + "/" if member.isdir() else member.name
 
 
-def validate_data_archive(data_archive):
-    """Validate every tar member before any member is extracted or inspected."""
-    names = []
+def validate_decompressed_archive(decompressed, deadline):
+    """Validate a bounded, uncompressed tar stream using compact member records."""
     members = []
-    if str(data_archive).endswith(".tar.zst"):
-        process = subprocess.Popen(["zstd", "-dc", str(data_archive)], stdout=subprocess.PIPE)
-        try:
-            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-                for member in archive:
-                    validate_tar_member(member)
-                    members.append(member)
-                    names.append(archive_listing_name(member))
-        finally:
-            if process.stdout:
-                process.stdout.close()
-            status = process.wait()
-        if status != 0:
-            raise RuntimeError(f"Could not decompress DEB data archive (zstd exit {status})")
-    else:
-        with tarfile.open(data_archive, mode="r|*") as archive:
-            for member in archive:
-                validate_tar_member(member)
-                members.append(member)
-                names.append(archive_listing_name(member))
-    validate_archive_members(members)
-    return names
+    decompressed.seek(0)
+    with tarfile.open(
+        fileobj=DeadlineReader(
+            decompressed,
+            deadline,
+            ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+            "DEB data archive validation",
+        ),
+        mode="r|",
+        tarinfo=BoundedTarInfo,
+    ) as archive:
+        for member in archive:
+            check_deadline(
+                deadline, ARCHIVE_PROCESSING_TIMEOUT_SECONDS, "DEB data archive validation"
+            )
+            if len(members) >= MAX_ARCHIVE_MEMBERS:
+                raise RuntimeError(
+                    f"DEB data archive exceeds the {MAX_ARCHIVE_MEMBERS}-member limit"
+                )
+            validate_tar_member(member)
+            members.append(
+                ArchiveMember(
+                    member.name,
+                    member.linkname,
+                    member.issym(),
+                    member.islnk(),
+                    member.isdir(),
+                    member.isfile(),
+                )
+            )
+    validate_archive_members(members, deadline=deadline)
+    return [archive_listing_name(member) for member in members]
+
+
+def validate_data_archive(data_archive, *, deadline=None):
+    """Validate every tar member after bounded decompression and before extraction."""
+    if deadline is None:
+        deadline = time.monotonic() + ARCHIVE_PROCESSING_TIMEOUT_SECONDS
+    with tempfile.TemporaryFile() as decompressed:
+        decompress_data_archive(data_archive, decompressed, deadline=deadline)
+        return validate_decompressed_archive(decompressed, deadline)
+
+
+def is_critical_payload_member(member, normalized):
+    """Never drop executables, launchers, or links in application-critical locations."""
+    if member.isfile() and bool(member.mode & 0o111):
+        return True
+    if normalized.startswith("usr/share/applications/") and normalized.endswith(".desktop"):
+        return True
+    critical_roots = ("usr/bin", "usr/lib/claude-desktop")
+    return any(normalized == root or normalized.startswith(root + "/") for root in critical_roots)
+
+
+def filter_data_archive(source, destination):
+    """Repack the bounded, validated DEB payload without RPM-unsafe filenames."""
+    destination = Path(destination)
+    deadline = time.monotonic() + ARCHIVE_PROCESSING_TIMEOUT_SECONDS
+    skipped = []
+
+    def copy_members(archive, output):
+        for member in archive:
+            check_deadline(
+                deadline, ARCHIVE_PROCESSING_TIMEOUT_SECONDS, "DEB data archive filtering"
+            )
+            if safe_rpm_path(member.name) is None:
+                normalized = member.name.removeprefix("./").rstrip("/")
+                if is_critical_payload_member(member, normalized):
+                    raise RuntimeError(
+                        f"Unsafe filename belongs to a critical Claude Desktop payload path: {member.name!r}"
+                    )
+                skipped.append(member.name)
+                print(
+                    f"[WARNING] Skipping DEB archive entry with RPM-unsafe filename: {member.name!r}",
+                    file=sys.stderr,
+                )
+                continue
+            if member.isfile():
+                payload = archive.extractfile(member)
+                if payload is None:
+                    raise RuntimeError(f"Could not read regular DEB archive member: {member.name}")
+                with payload:
+                    output.addfile(
+                        member,
+                        DeadlineReader(
+                            payload,
+                            deadline,
+                            ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+                            "DEB data archive filtering",
+                        ),
+                    )
+            else:
+                output.addfile(member, None)
+
+    try:
+        with tempfile.TemporaryFile() as decompressed:
+            decompress_data_archive(source, decompressed, deadline=deadline)
+            validate_decompressed_archive(decompressed, deadline)
+            decompressed.seek(0)
+            with tarfile.open(
+                fileobj=DeadlineReader(
+                    decompressed,
+                    deadline,
+                    ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+                    "DEB data archive filtering",
+                ),
+                mode="r|",
+                tarinfo=BoundedTarInfo,
+            ) as archive:
+                with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
+                    copy_members(archive, output)
+            check_deadline(
+                deadline, ARCHIVE_PROCESSING_TIMEOUT_SECONDS, "DEB data archive filtering"
+            )
+        if not skipped:
+            print("[INFO] No RPM-unsafe filenames found in the DEB payload.", file=sys.stderr)
+        return validate_data_archive(destination, deadline=deadline)
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def rpm_file_entries(archive_listing, package_name):
@@ -384,23 +673,88 @@ def convert_debian_dependencies(fields, package_resolver=None):
 
 
 def extract_changelog(data_archive):
-    """Return the Debian changelog shipped inside data.tar, if present."""
-    listing = run(["tar", "-tf", str(data_archive)], capture=True).stdout.splitlines()
-    candidates = [
-        name for name in listing
-        if re.search(r"(?:^|/)usr/share/doc/claude-desktop/changelog(?:\.Debian)?\.gz$", name)
-    ]
-    if not candidates:
-        candidates = [
-            name for name in listing
-            if re.search(r"(?:^|/)usr/share/doc/claude-desktop/changelog(?:\.Debian)?$", name)
-        ]
-    if not candidates:
-        return None
-    raw = run(["tar", "-xOf", str(data_archive), candidates[0]], capture=True, binary=True).stdout
-    if candidates[0].endswith(".gz"):
-        raw = gzip.decompress(raw)
-    return raw.decode("utf-8", errors="replace")
+    """Return a size- and time-bounded Debian changelog from the validated payload."""
+    deadline = time.monotonic() + CHANGELOG_TIMEOUT_SECONDS
+    compressed_changelog = None
+    plain_changelog = None
+    member_count = 0
+    compressed_pattern = re.compile(
+        r"(?:^|/)usr/share/doc/claude-desktop/changelog(?:\.Debian)?\.gz$"
+    )
+    plain_pattern = re.compile(
+        r"(?:^|/)usr/share/doc/claude-desktop/changelog(?:\.Debian)?$"
+    )
+
+    with tempfile.TemporaryFile() as decompressed:
+        decompress_data_archive(
+            data_archive,
+            decompressed,
+            deadline=deadline,
+            timeout_seconds=CHANGELOG_TIMEOUT_SECONDS,
+        )
+        with tarfile.open(
+            fileobj=DeadlineReader(
+                decompressed,
+                deadline,
+                CHANGELOG_TIMEOUT_SECONDS,
+                "DEB changelog extraction",
+            ),
+            mode="r|",
+            tarinfo=BoundedTarInfo,
+        ) as archive:
+            for member in archive:
+                check_deadline(deadline, CHANGELOG_TIMEOUT_SECONDS, "DEB changelog extraction")
+                member_count += 1
+                if member_count > MAX_ARCHIVE_MEMBERS:
+                    raise RuntimeError(
+                        f"DEB changelog archive exceeds the {MAX_ARCHIVE_MEMBERS}-member limit"
+                    )
+                if not member.isfile():
+                    continue
+                is_compressed = bool(compressed_pattern.search(member.name))
+                is_plain = bool(plain_pattern.search(member.name))
+                if not is_compressed and not is_plain:
+                    continue
+                if (is_compressed and compressed_changelog is not None) or (
+                    is_plain and plain_changelog is not None
+                ):
+                    continue
+                if member.size > MAX_CHANGELOG_SIZE:
+                    raise RuntimeError(
+                        f"DEB changelog member exceeds the {MAX_CHANGELOG_SIZE}-byte limit"
+                    )
+                payload = archive.extractfile(member)
+                if payload is None:
+                    continue
+                with payload:
+                    content = read_limited_stream(
+                        payload,
+                        MAX_CHANGELOG_SIZE,
+                        deadline,
+                        CHANGELOG_TIMEOUT_SECONDS,
+                        "DEB changelog member",
+                    )
+                if is_compressed:
+                    compressed_changelog = content
+                else:
+                    plain_changelog = content
+
+    if compressed_changelog is not None:
+        try:
+            with gzip.GzipFile(fileobj=io.BytesIO(compressed_changelog), mode="rb") as changelog:
+                raw = read_limited_stream(
+                    changelog,
+                    MAX_CHANGELOG_SIZE,
+                    deadline,
+                    CHANGELOG_TIMEOUT_SECONDS,
+                    "Decompressed DEB changelog",
+                )
+        except (OSError, EOFError) as exc:
+            raise RuntimeError(f"Could not safely decompress the DEB changelog: {exc}") from exc
+        return raw.decode("utf-8", errors="replace")
+    if plain_changelog is not None:
+        return plain_changelog.decode("utf-8", errors="replace")
+    return None
 
 
 def rpm_changelog(debian_text, version, release):
@@ -469,6 +823,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     if not deb.is_file():
         parser.error(f"DEB not found: {deb}")
+    if deb.stat().st_size > MAX_DEB_FILE_SIZE:
+        raise RuntimeError(f"DEB exceeds the {MAX_DEB_FILE_SIZE}-byte input limit: {deb}")
 
     with tempfile.TemporaryDirectory(prefix="claude-deb2rpm-") as tmp:
         tmp = Path(tmp)
@@ -493,23 +849,14 @@ def main():
     summary = description[0].replace("%", "%%")[:200]
     long_description = "\n".join(description[1:]).strip() or summary
     long_description = long_description.replace("%", "%%")
+    if not data_archive.name.endswith(ARCHIVE_SUFFIXES):
+        raise RuntimeError(f"Unsupported data archive format: {data_archive.name}")
+    filtered_archive = out / "claude-desktop-data.tar.gz"
+    listing = filter_data_archive(data_archive, filtered_archive)
+    data_archive.unlink()
+    data_archive = filtered_archive
     archive_name = data_archive.name
-    if not archive_name.endswith(ARCHIVE_SUFFIXES):
-        raise RuntimeError(f"Unsupported data archive format: {archive_name}")
-    if archive_name.endswith(".tar.zst"):
-        extract = "tar --zstd -xf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.xz"):
-        extract = "tar -xJf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.gz"):
-        extract = "tar -xzf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.bz2"):
-        extract = "tar -xjf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.lzma"):
-        extract = "tar --lzma -xf %{SOURCE0} -C %{buildroot}"
-    else:
-        extract = "tar -xf %{SOURCE0} -C %{buildroot}"
-
-    listing = validate_data_archive(data_archive)
+    extract = "tar -xzf %{SOURCE0} -C %{buildroot}"
     files = rpm_file_entries(listing, fields["Package"])
     if not files:
         raise RuntimeError("Could not derive a non-empty RPM %files list from data.tar")

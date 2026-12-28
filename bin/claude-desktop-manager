@@ -64,7 +64,18 @@ deb_arch_for_rpm() {
 }
 
 installed_label() {
-    rpm -q --qf '%{EPOCHNUM} %{VERSION} %{RELEASE}\n' "$PACKAGE_NAME" 2>/dev/null || true
+    local output status
+    if output="$(rpm -q --qf '%{EPOCHNUM} %{VERSION} %{RELEASE}\n' "$PACKAGE_NAME" 2>&1)"; then
+        printf '%s\n' "$output"
+        return 0
+    else
+        status=$?
+    fi
+    if [[ "$status" -eq 1 && "$output" == "package $PACKAGE_NAME is not installed" ]]; then
+        return 0
+    fi
+    printf '[ERROR] Could not query the RPM database for %s: %s\n' "$PACKAGE_NAME" "$output" >&2
+    return "$status"
 }
 
 rpm_label_compare() {

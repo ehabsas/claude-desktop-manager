@@ -7,20 +7,40 @@ rpm_file=${1:?Usage: validate-rpm.sh PACKAGE.rpm [EXPECTED_ARCH]}
 expected_arch=${2:-}
 [[ -s "${rpm_file}" ]]
 
-actual_arch=$(rpm -qp --qf '%{ARCH}' "${rpm_file}")
+if ! actual_arch=$(rpm -qp --qf '%{ARCH}' "${rpm_file}" 2>&1); then
+    echo "RPM metadata query failed for ${rpm_file}: ${actual_arch}" >&2
+    exit 1
+fi
 if [[ -n "${expected_arch}" && "${actual_arch}" != "${expected_arch}" ]]; then
     echo "Wrong RPM architecture: expected ${expected_arch}, got ${actual_arch}" >&2
     exit 1
 fi
 
 echo "== RPM metadata =="
-rpm -qip "${rpm_file}"
+if ! rpm_info=$(rpm -qip "${rpm_file}" 2>&1); then
+    echo "RPM metadata query failed for ${rpm_file}: ${rpm_info}" >&2
+    exit 1
+fi
+printf '%s\n' "${rpm_info}"
 echo
 echo "== RPM requirements =="
-rpm -qp --requires "${rpm_file}"
-
-mapfile -t own_provides < <(rpm -qp --provides "${rpm_file}")
-mapfile -t requirements < <(rpm -qp --requires "${rpm_file}")
+if ! requirements_output=$(rpm -qp --requires "${rpm_file}" 2>&1); then
+    echo "RPM requirements query failed for ${rpm_file}: ${requirements_output}" >&2
+    exit 1
+fi
+if ! provides_output=$(rpm -qp --provides "${rpm_file}" 2>&1); then
+    echo "RPM provides query failed for ${rpm_file}: ${provides_output}" >&2
+    exit 1
+fi
+printf '%s\n' "${requirements_output}"
+own_provides=()
+requirements=()
+if [[ -n "${provides_output}" ]]; then
+    mapfile -t own_provides <<< "${provides_output}"
+fi
+if [[ -n "${requirements_output}" ]]; then
+    mapfile -t requirements <<< "${requirements_output}"
+fi
 
 query_providers() {
     timeout 120s dnf -q repoquery --available --whatprovides "$1" --qf '%{name}' 2>/dev/null

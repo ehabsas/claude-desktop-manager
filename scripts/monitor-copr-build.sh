@@ -5,7 +5,7 @@ set -euo pipefail
 : "${PACKAGE_VERSION:?PACKAGE_VERSION is required}"
 : "${PACKAGE_RELEASE:?PACKAGE_RELEASE is required}"
 
-dnf -y install copr-cli curl jq
+dnf -y install bzip2 copr-cli curl gzip jq python3 xz zstd zchunk
 install -d -m0700 /root/.config
 printf '%s\n' "$COPR_CONFIG" > /root/.config/copr
 chmod 0600 /root/.config/copr
@@ -13,7 +13,7 @@ chmod 0600 /root/.config/copr
 readonly expected="${PACKAGE_VERSION}-${PACKAGE_RELEASE}"
 readonly api="https://copr.fedorainfracloud.org/api_3"
 readonly project="ehabsas/claude-desktop-manager"
-readonly expected_chroots=("fedora-44-x86_64" "fedora-45-x86_64")
+readonly expected_chroots=("fedora-44-x86_64" "fedora-44-aarch64" "fedora-45-x86_64" "fedora-45-aarch64")
 
 builds="$(curl --fail --silent --show-error \
   "$api/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
@@ -46,10 +46,12 @@ else
   [[ "${#srpms[@]}" -eq 1 ]]
 
   submit_log="$(mktemp)"
-  if ! copr-cli build --nowait \
-    --chroot "${expected_chroots[0]}" \
-    --chroot "${expected_chroots[1]}" \
-    "$project" "${srpms[0]}" 2>&1 | tee "$submit_log"; then
+  build_args=(--nowait)
+  for chroot in "${expected_chroots[@]}"; do
+    build_args+=(--chroot "$chroot")
+  done
+
+  if ! copr-cli build "${build_args[@]}" "$project" "${srpms[0]}" 2>&1 | tee "$submit_log"; then
     rm -f "$submit_log"
     echo "::error::COPR submission failed."
     exit 1
@@ -123,6 +125,7 @@ for ((attempt = 1; attempt <= 600; attempt++)); do
   if [[ "$all_expected" == true && "$all_terminal" == true ]]; then
     if [[ "$all_succeeded" == true ]]; then
       echo "All requested COPR chroots succeeded."
+      python3 /usr/local/bin/verify-copr-repo.py --version "$PACKAGE_VERSION" --release "$PACKAGE_RELEASE" --timeout 300 --interval 15
       exit 0
     fi
 

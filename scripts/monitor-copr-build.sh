@@ -6,9 +6,10 @@ set -euo pipefail
 : "${PACKAGE_RELEASE:?PACKAGE_RELEASE is required}"
 
 dnf -y install bzip2 copr-cli curl gzip jq python3 xz zstd zchunk
-install -d -m0700 /root/.config
-printf '%s\n' "$COPR_CONFIG" > /root/.config/copr
-chmod 0600 /root/.config/copr
+config_dir="${HOME:-/root}/.config"
+install -d -m0700 "$config_dir"
+printf '%s\n' "$COPR_CONFIG" > "$config_dir/copr"
+chmod 0600 "$config_dir/copr"
 
 readonly expected="${PACKAGE_VERSION}-${PACKAGE_RELEASE}"
 readonly api="https://copr.fedorainfracloud.org/api_3"
@@ -17,12 +18,30 @@ readonly expected_chroots=("fedora-44-x86_64" "fedora-44-aarch64" "fedora-45-x86
 
 builds="$(curl --fail --silent --show-error \
   "$api/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
+builds_json="$(jq -ce '
+  if type != "object" or (has("builds") | not) or (.builds | type) != "array" then
+    error("expected an object containing a builds array")
+  elif any(.builds[]; type != "object"
+      or (.id | type) != "number"
+      or (.state | type) != "string"
+      or (.source_package | type) != "object"
+      or (.source_package.name | type) != "string"
+      or (.source_package.version | type) != "string") then
+    error("build-list entry has an unexpected shape")
+  else
+    .builds
+  end
+' <<< "$builds")" || {
+  echo "::error::Unexpected COPR build-list API response; refusing to submit."
+  jq . <<< "$builds" || true
+  exit 1
+}
 existing="$(jq -c --arg name "claude-desktop-manager" --arg expected "$expected" '
-  [.builds[]? |
+  [.[] |
     select(.source_package.name == $name) |
-    select(((.source_package.version // "") | sub("\\.fc[0-9]+$"; "")) == $expected)
+    select((.source_package.version | sub("\\.fc[0-9]+$"; "")) == $expected)
   ] | sort_by(.id) | last // empty
-' <<< "$builds")"
+' <<< "$builds_json")"
 
 if [[ -n "$existing" ]]; then
   build_id="$(jq -r '.id // empty' <<< "$existing")"

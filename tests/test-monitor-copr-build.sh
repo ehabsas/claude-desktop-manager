@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+set -euo pipefail
+readonly monitor="scripts/monitor-copr-build.sh"
+readonly temporary="$(mktemp -d)"
+trap 'rm -rf -- "$temporary"' EXIT
+mkdir -p "$temporary/bin" "$temporary/home"
+cat > "$temporary/bin/dnf" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+cat > "$temporary/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s' "$COPR_TEST_RESPONSE"
+STUB
+cat > "$temporary/bin/copr-cli" <<'STUB'
+#!/usr/bin/env bash
+: > "$COPR_SUBMISSION_MARKER"
+exit 0
+STUB
+chmod +x "$temporary/bin/"*
+for response in '{"status":"ok"}' '{"builds":{}}' '{"builds":null}' 'not-json'; do
+    marker="$temporary/submitted"
+    rm -f "$marker"
+    if PATH="$temporary/bin:$PATH" \
+        HOME="$temporary/home" \
+        COPR_CONFIG='[copr-cli]' \
+        PACKAGE_VERSION='1.0.0' \
+        PACKAGE_RELEASE='11' \
+        COPR_TEST_RESPONSE="$response" \
+        COPR_SUBMISSION_MARKER="$marker" \
+        bash "$monitor" >"$temporary/output" 2>&1; then
+        echo "Expected malformed COPR response to fail: $response" >&2
+        exit 1
+    fi
+    if [[ -e "$marker" ]]; then
+        echo "Malformed COPR response triggered a COPR submission: $response" >&2
+        exit 1
+    fi
+done
+echo "COPR build-list malformed-response tests passed."

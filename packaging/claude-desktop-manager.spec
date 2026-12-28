@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -31,8 +31,7 @@ Source4:        README.md
 Source5:        LICENSE
 Source6:        fetch_deb.py
 Source7:        deb2rpm.py
-Source8:        deb2rpm-universal.py
-Source9:        validate-rpm.sh
+Source8:        validate-rpm.sh
 
 %description
 Downloads Claude Desktop from Anthropic's official signed APT repository,
@@ -52,8 +51,7 @@ install -Dpm0644 %{SOURCE4} %{buildroot}%{_docdir}/%{name}/README.md
 install -Dpm0644 %{SOURCE5} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -Dpm0644 %{SOURCE6} %{buildroot}%{_libexecdir}/%{name}/fetch_deb.py
 install -Dpm0644 %{SOURCE7} %{buildroot}%{_libexecdir}/%{name}/deb2rpm.py
-install -Dpm0644 %{SOURCE8} %{buildroot}%{_libexecdir}/%{name}/deb2rpm-universal.py
-install -Dpm0755 %{SOURCE9} %{buildroot}%{_libexecdir}/%{name}/validate-rpm.sh
+install -Dpm0755 %{SOURCE8} %{buildroot}%{_libexecdir}/%{name}/validate-rpm.sh
 install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 
 %post
@@ -76,11 +74,15 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %{_libexecdir}/%{name}
 %{_libexecdir}/%{name}/fetch_deb.py
 %{_libexecdir}/%{name}/deb2rpm.py
-%{_libexecdir}/%{name}/deb2rpm-universal.py
 %{_libexecdir}/%{name}/validate-rpm.sh
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-11
+- Remove the unused multi-architecture SPEC generator from the packaged scripts.
+- Fail closed when the COPR build-list API response is malformed.
+- Fix the publish job workspace so COPR helper scripts are mounted as files.
+
 * Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-10
 - Match the native DEB payload archive to the generated SPEC Source0.
 - Add regression coverage for missing, ambiguous, and mismatched payload archives.

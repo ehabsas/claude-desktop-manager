@@ -41,7 +41,7 @@ require_tools() {
     done
     python3 -c 'import rpm' >/dev/null 2>&1 || die "python3-rpm bindings are required."
     [[ -f "$LIBEXEC_DIR/fetch_deb.py" && -f "$LIBEXEC_DIR/deb2rpm.py" \
-        && -f "$LIBEXEC_DIR/deb2rpm-universal.py" && -x "$LIBEXEC_DIR/validate-rpm.sh" ]] \
+        && -x "$LIBEXEC_DIR/validate-rpm.sh" ]] \
         || die "The packaged build scripts are missing from $LIBEXEC_DIR."
     log "Required commands and packaged build scripts are available."
 }

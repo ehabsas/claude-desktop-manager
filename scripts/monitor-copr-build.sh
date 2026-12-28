@@ -39,7 +39,7 @@ builds_json="$(jq -ce '
 existing="$(jq -c --arg name "claude-desktop-manager" --arg expected "$expected" '
   [.[] |
     select(.source_package.name == $name) |
-    select((.source_package.version | sub("\\\\.fc[0-9]+$"; "")) == $expected)
+    select((.source_package.version | sub("\\.fc[0-9]+$"; "")) == $expected)
   ] | sort_by(.id) | last // empty
 ' <<< "$builds_json")"
 

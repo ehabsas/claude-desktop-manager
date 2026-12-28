@@ -50,12 +50,13 @@ jobs:
             -w /work \
             fedora:45 bash -euo pipefail -c '
               dnf -y install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build rpmdevtools ShellCheck systemd-rpm-macros util-linux zstd zchunk xz bzip2
-              bash -n bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh
+              bash -n bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
               python3 -m py_compile scripts/*.py tests/*.py
               python3 -m unittest discover -s tests -v
-              shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh
+              shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
               bash tests/test-manager.sh
               bash tests/test-validate-rpm.sh
+              bash tests/test-monitor-copr-build.sh
               mkdir -p rpmbuild/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
               install -m0755 bin/claude-desktop-manager rpmbuild/SOURCES/claude-desktop-manager
               install -m0644 systemd/claude-desktop-manager.service rpmbuild/SOURCES/
@@ -64,7 +65,7 @@ jobs:
               install -m0644 README.md LICENSE rpmbuild/SOURCES/
               install -m0644 scripts/fetch_deb.py rpmbuild/SOURCES/
               install -m0644 scripts/deb2rpm.py rpmbuild/SOURCES/
-                            install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
+              install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
               if [[ "$GITHUB_REF" == refs/heads/main ]]; then
                 rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
@@ -81,7 +82,7 @@ jobs:
                 test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
                 rpm -qp --requires "${rpms[0]}" | sort
                 rpm -qpl "${rpms[0]}" | sort
-                                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
+                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
                 rpm -qp --scripts "${rpms[0]}"
                 cp "${rpms[0]}" /work/dist/
               fi

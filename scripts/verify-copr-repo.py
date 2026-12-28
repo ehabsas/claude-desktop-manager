@@ -4,7 +4,10 @@
 """Verify the published manager RPM in each Fedora/architecture COPR repository."""
 
 import argparse
+import bz2
 import gzip
+import lzma
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -26,6 +29,35 @@ def fetch(url, method="GET"):
         return response.read()
 
 
+def decompress_metadata(metadata, metadata_url):
+    """Decompress primary metadata according to its URL suffix."""
+    suffix = urllib.parse.urlsplit(metadata_url).path.lower()
+    if suffix.endswith(".gz"):
+        return gzip.decompress(metadata)
+    if suffix.endswith(".xz"):
+        return lzma.decompress(metadata)
+    if suffix.endswith(".bz2"):
+        return bz2.decompress(metadata)
+    if suffix.endswith(".zst"):
+        try:
+            result = subprocess.run(
+                ["zstd", "-q", "-d", "-c"],
+                input=metadata,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError("zstd is required to verify .zst repository metadata") from exc
+        except subprocess.CalledProcessError as exc:
+            detail = exc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"Could not decompress zstd repository metadata: {detail}") from exc
+        return result.stdout
+    if suffix.endswith(".xml"):
+        return metadata
+    raise RuntimeError(f"Unsupported primary metadata compression: {suffix or 'unknown'}")
+
+
 def verify_repository(fedora, architecture, version, release):
     base = f"{BASE}/{OWNER}/{PROJECT}/fedora-{fedora}-{architecture}/"
     repomd = ET.fromstring(fetch(urllib.parse.urljoin(base, "repodata/repomd.xml")))
@@ -34,9 +66,7 @@ def verify_repository(fedora, architecture, version, release):
     if primary is None or not primary.get("href"):
         raise RuntimeError(f"{fedora}/{architecture}: primary metadata location is missing")
     metadata_url = urllib.parse.urljoin(base, primary.get("href"))
-    metadata = fetch(metadata_url)
-    if metadata_url.endswith(".gz"):
-        metadata = gzip.decompress(metadata)
+    metadata = decompress_metadata(fetch(metadata_url), metadata_url)
     root = ET.fromstring(metadata)
     common = {"c": "http://linux.duke.edu/metadata/common"}
     matches = []

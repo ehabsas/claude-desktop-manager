@@ -170,6 +170,7 @@ def filter_data_archive(source, destination):
                 normalized = member.name.removeprefix("./").rstrip("/")
                 critical = (
                     (member.isfile() and bool(member.mode & 0o111))
+                    or ((member.issym() or member.islnk()) and normalized.startswith("usr/bin/"))
                     or normalized == "usr/bin/claude-desktop"
                     or normalized == "usr/share/applications/claude-desktop.desktop"
                     or normalized.startswith("usr/lib/claude-desktop/")

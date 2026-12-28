@@ -46,10 +46,12 @@ else
   [[ "${#srpms[@]}" -eq 1 ]]
 
   submit_log="$(mktemp)"
-  if ! copr-cli build --nowait \
-    --chroot "${expected_chroots[0]}" \
-    --chroot "${expected_chroots[1]}" \
-    "$project" "${srpms[0]}" 2>&1 | tee "$submit_log"; then
+  build_args=(--nowait)
+  for chroot in "${expected_chroots[@]}"; do
+    build_args+=(--chroot "$chroot")
+  done
+
+  if ! copr-cli build "${build_args[@]}" "$project" "${srpms[0]}" 2>&1 | tee "$submit_log"; then
     rm -f "$submit_log"
     echo "::error::COPR submission failed."
     exit 1

@@ -163,6 +163,18 @@ class DebianMetadataTests(unittest.TestCase):
             with tarfile.open(destination, "r:gz") as archive:
                 self.assertEqual(archive.getnames(), ["usr/share/claude-desktop/readme"])
 
+    def test_filter_fails_closed_for_unsafe_usr_bin_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/bin/bad%{launcher}")
+            member.type = tarfile.SYMTYPE
+            member.linkname = "../lib/claude-desktop/claude"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
     def test_filter_fails_closed_for_unsafe_executable_payload(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.tar"

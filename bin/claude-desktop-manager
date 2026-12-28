@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Ehab El-Gedawy
 set -Eeuo pipefail
+umask 077
 
 readonly PACKAGE_NAME="claude-desktop"
 readonly PACKAGING_RELEASE="1"
@@ -36,7 +37,7 @@ trap on_error ERR
 require_tools() {
     local tool
     step "Checking required commands"
-    for tool in rpm dnf jq python3 gpg gpgv dpkg flock mktemp stat numfmt; do
+    for tool in rpm dnf jq python3 gpg gpgv dpkg flock mktemp stat numfmt runuser; do
         command -v "$tool" >/dev/null 2>&1 || die "Required command not found: $tool"
     done
     python3 -c 'import rpm' >/dev/null 2>&1 || die "python3-rpm bindings are required."
@@ -117,7 +118,31 @@ ensure_lock_file() {
 create_workspace() {
     local parent="$1"
     TEMP_DIR="$(mktemp -d "$parent/.build.XXXXXXXX")"
-    chmod 0700 "$TEMP_DIR"
+    chmod 0711 "$TEMP_DIR"
+}
+
+prepare_rpmbuild_workspace() {
+    local topdir="$1"
+    local -a directories=(
+        "$topdir" "$topdir/BUILD" "$topdir/BUILDROOT" "$topdir/RPMS"
+        "$topdir/SOURCES" "$topdir/SPECS" "$topdir/SRPMS" "$topdir/HOME" "$topdir/tmp"
+    )
+    install -d -m0700 "${directories[@]}"
+    chown -R nobody:nobody "$topdir"
+}
+
+run_unprivileged_rpmbuild() {
+    local topdir="$1" spec_file="$2" build_uid
+    build_uid="$(id -u nobody)"
+    [[ -d "$topdir" && ! -L "$topdir" ]] || die "RPM build directory is missing or unsafe."
+    [[ "$(stat -c '%u' -- "$topdir")" == "$build_uid" ]] \
+        || die "RPM build directory is not owned by the unprivileged build account."
+    (
+        cd -- "$topdir"
+        timeout 1800s runuser -u nobody -- env \
+            HOME="$topdir/HOME" TMPDIR="$topdir/tmp" \
+            rpmbuild -bb --define "_topdir $topdir" "$spec_file"
+    )
 }
 
 fetch_metadata() {
@@ -177,9 +202,9 @@ show_status() {
 ensure_build_dependencies() {
     local tool
     step "Installing local RPM build dependencies"
-    timeout 1800s dnf --setopt=timeout=30 --setopt=retries=2 -y install \
+    dnf --setopt=timeout=30 --setopt=retries=2 -y install \
         binutils dnf-plugins-core findutils grep gzip make rpm-build tar xz zstd bzip2 sed
-    for tool in rpmbuild ar tar zstd find grep sed timeout; do
+    for tool in rpmbuild ar tar zstd find grep sed timeout runuser; do
         command -v "$tool" >/dev/null 2>&1 || die "Build dependency did not provide required command: $tool"
     done
     dnf repoquery --help >/dev/null 2>&1 || die "DNF repoquery is unavailable after installing dnf-plugins-core."
@@ -264,13 +289,15 @@ build_and_install() {
         --packaging-release "$PACKAGING_RELEASE" --output-dir "$TEMP_DIR/spec"
 
     topdir="$TEMP_DIR/rpmbuild"
-    mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-    install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
-    payload_archive="$(select_payload_archive "$TEMP_DIR/spec" "$topdir/SPECS/claude-desktop.spec")"
+    mkdir -p "$topdir"
+    install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$TEMP_DIR/claude-desktop.spec"
+    payload_archive="$(select_payload_archive "$TEMP_DIR/spec" "$TEMP_DIR/claude-desktop.spec")"
+    prepare_rpmbuild_workspace "$topdir"
+    install -m0644 "$TEMP_DIR/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
     install -m0644 "$payload_archive" "$topdir/SOURCES/"
 
-    step "Building the native Fedora RPM locally"
-    timeout 1800s rpmbuild -bb --define "_topdir $topdir" "$topdir/SPECS/claude-desktop.spec"
+    step "Building the native Fedora RPM as an unprivileged user"
+    run_unprivileged_rpmbuild "$topdir" "$topdir/SPECS/claude-desktop.spec"
     mapfile -t rpms < <(find "$topdir/RPMS" -type f -name '*.rpm' -print)
     [[ "${#rpms[@]}" -eq 1 && -s "${rpms[0]}" ]] || die "Expected exactly one native RPM from rpmbuild."
     rpm_file="${rpms[0]}"
@@ -279,7 +306,7 @@ build_and_install() {
     validate_built_rpm "$rpm_file" "$fedora" "$arch" "$version"
 
     step "Installing the locally built Claude Desktop RPM with DNF"
-    timeout 1800s dnf --setopt=timeout=30 --setopt=retries=2 -y install "$rpm_file"
+    dnf --setopt=timeout=30 --setopt=retries=2 -y install "$rpm_file"
     log "Claude Desktop $version was built locally and installed successfully."
 }
 

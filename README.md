@@ -67,7 +67,7 @@ All build scripts are shipped inside the manager RPM under /usr/libexec/claude-d
 
 The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
 
-Build dependencies are installed through DNF when an install or update is requested. The build workspace is created below the root-owned manager cache with private permissions and removed after the operation.
+Build dependencies are installed through DNF when an install or update is requested. The build workspace is created below the root-owned manager cache and removed after the operation. The RPM build tree is handed to the unprivileged `nobody` account; only metadata verification and DNF package installation run as root. DNF transactions are not wrapped in an external kill timeout, avoiding forced interruption while RPM is modifying the package database.
 
 ## Security notes
 

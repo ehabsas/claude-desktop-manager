@@ -158,6 +158,16 @@ def validate_data_archive(data_archive):
     return names
 
 
+def is_critical_payload_member(member, normalized):
+    """Never drop executables, launchers, or links in application-critical locations."""
+    if member.isfile() and bool(member.mode & 0o111):
+        return True
+    if normalized.startswith("usr/share/applications/") and normalized.endswith(".desktop"):
+        return True
+    critical_roots = ("usr/bin", "usr/lib/claude-desktop")
+    return any(normalized == root or normalized.startswith(root + "/") for root in critical_roots)
+
+
 def filter_data_archive(source, destination):
     """Repack the DEB payload without paths unsafe to embed in an RPM SPEC."""
     validate_data_archive(source)
@@ -168,15 +178,7 @@ def filter_data_archive(source, destination):
         for member in archive:
             if safe_rpm_path(member.name) is None:
                 normalized = member.name.removeprefix("./").rstrip("/")
-                critical = (
-                    (member.isfile() and bool(member.mode & 0o111))
-                    or ((member.issym() or member.islnk()) and normalized.startswith("usr/bin/"))
-                    or normalized == "usr/bin/claude-desktop"
-                    or normalized == "usr/share/applications/claude-desktop.desktop"
-                    or normalized.startswith("usr/lib/claude-desktop/")
-                    or normalized == "usr/lib/claude-desktop"
-                )
-                if critical:
+                if is_critical_payload_member(member, normalized):
                     raise RuntimeError(
                         f"Unsafe filename belongs to a critical Claude Desktop payload path: {member.name!r}"
                     )

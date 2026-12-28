@@ -175,6 +175,45 @@ class DebianMetadataTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
                 filter_data_archive(source, destination)
 
+    def test_filter_fails_closed_for_unsafe_usr_lib_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/lib/claude-desktop/bad%{library-link}")
+            member.type = tarfile.SYMTYPE
+            member.linkname = "claude"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    def test_filter_fails_closed_for_unsafe_desktop_entry_symlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/share/applications/claude-desktop%{launcher}.desktop")
+            member.type = tarfile.SYMTYPE
+            member.linkname = "../../lib/claude-desktop/launcher.desktop"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    def test_filter_fails_closed_for_unsafe_usr_lib_hardlink(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            target = tarfile.TarInfo("usr/share/claude-desktop/target")
+            target.size = 3
+            link = tarfile.TarInfo("usr/lib/claude-desktop/bad%{hardlink}")
+            link.type = tarfile.LNKTYPE
+            link.linkname = "usr/share/claude-desktop/target"
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(target, io.BytesIO(b"app"))
+                archive.addfile(link)
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
     def test_filter_fails_closed_for_unsafe_executable_payload(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "source.tar"

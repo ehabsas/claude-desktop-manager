@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: ["**"]
     paths:
       - "bin/**"
       - "packaging/**"
@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: claude-desktop-manager-${{ github.ref }}
+  group: claude-desktop-manager-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -47,7 +47,7 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/work" \
             -w /work \
             fedora:45 bash -euo pipefail -c '
-              dnf -y install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build rpmdevtools ShellCheck systemd-rpm-macros util-linux zstd xz bzip2
+              dnf -y install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build rpmdevtools ShellCheck systemd-rpm-macros util-linux zstd zchunk xz bzip2
               bash -n bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh
               python3 -m py_compile scripts/*.py tests/*.py
               python3 -m unittest discover -s tests -v

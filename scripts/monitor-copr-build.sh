@@ -5,7 +5,7 @@ set -euo pipefail
 : "${PACKAGE_VERSION:?PACKAGE_VERSION is required}"
 : "${PACKAGE_RELEASE:?PACKAGE_RELEASE is required}"
 
-dnf -y install copr-cli curl jq python3 zstd
+dnf -y install copr-cli curl jq python3 zstd zchunk
 install -d -m0700 /root/.config
 printf '%s\n' "$COPR_CONFIG" > /root/.config/copr
 chmod 0600 /root/.config/copr
@@ -125,7 +125,7 @@ for ((attempt = 1; attempt <= 600; attempt++)); do
   if [[ "$all_expected" == true && "$all_terminal" == true ]]; then
     if [[ "$all_succeeded" == true ]]; then
       echo "All requested COPR chroots succeeded."
-      python3 /usr/local/bin/verify-copr-repo.py --version "$PACKAGE_VERSION" --release "$PACKAGE_RELEASE"
+      python3 /usr/local/bin/verify-copr-repo.py --version "$PACKAGE_VERSION" --release "$PACKAGE_RELEASE" --timeout 300 --interval 15
       exit 0
     fi
 

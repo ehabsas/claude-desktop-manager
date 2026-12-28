@@ -81,6 +81,10 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-9
+- Publish and verify the noarch manager RPM in all Fedora 44/45 COPR repositories.
+- Validate repository metadata checksums and RPM download availability after propagation.
+
 * Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-8
 - Download and build only the native host architecture package.
 - Avoid cross-Fedora and cross-architecture dependency resolution during local installs.
@@ -109,9 +113,7 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 - Discover the matching Fedora/architecture RPM and validate its metadata.
 - Require matching SHA-256 checksums and GitHub API asset digests.
 - Serialize operations and use bounded, atomic downloads.
-- Add regression tests for release selection, RPM ordering, checksums, and locking.
+- Add regression coverage for release selection, RPM ordering, checksums, and locking.
 
 * Wed Dec 23 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-2
 - Add architecture-independent Claude Desktop installer and updater.
-- Add optional systemd timer for automatic updates.
-- Show package download size in check output and improve download progress reporting.

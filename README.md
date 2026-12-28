@@ -6,9 +6,9 @@ The manager is architecture-independent (noarch). The Claude Desktop application
 
 ## Supported platforms
 
-- Fedora 44 and Fedora 45
-- x86_64 and aarch64
+- Fedora 44 and Fedora 45 are the targeted Fedora releases.
 - The manager RPM is architecture-independent (noarch).
+- The local application build selects the host architecture; x86_64 and aarch64 are supported by the build logic. CI integration currently exercises Fedora 45 x86_64 only, and COPR publication currently targets Fedora 44/45 x86_64.
 
 ## Install
 
@@ -87,19 +87,21 @@ On Fedora 44 or 45:
     python3 -m py_compile scripts/*.py tests/*.py
     python3 -m unittest discover -s tests -v
     bash tests/test-manager.sh
-    shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh tests/test-manager.sh
+    shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh
 
 Build the manager RPM and SRPM using the packaging SPEC in packaging/claude-desktop-manager.spec.
 
 ## Release workflow
 
-The GitHub Actions release workflow validates the manager before publishing it:
+The GitHub Actions release workflow validates the manager before publishing it. A push that changes the package Version or Release requests COPR publication automatically; other pushes run validation only. Manual runs can explicitly request COPR publication:
 
 1. Builds the manager RPM and SRPM in Fedora 45 and runs the unit, shell, and packaging checks.
 2. Installs the freshly built manager RPM in a clean Fedora 45 x86_64 environment.
 3. Runs the manager's real `install` command, which downloads and verifies Anthropic's signed package metadata, builds the native Claude Desktop RPM, installs it with DNF, verifies that the package is installed, and removes it after the test.
 4. Only after the end-to-end install test succeeds, submits the manager SRPM to COPR when publishing is requested.
 5. Monitors both `fedora-44-x86_64` and `fedora-45-x86_64` COPR chroots until each reaches a terminal state. The workflow fails if either chroot fails or COPR status cannot be established.
+
+The end-to-end application test currently covers Fedora 45 x86_64. Passing it does not by itself certify every supported Fedora version, architecture, or other Red Hat-family distribution. COPR chroot coverage is currently Fedora 44/45 x86_64.
 
 The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a new SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
 

@@ -64,8 +64,7 @@ jobs:
               install -m0644 README.md LICENSE rpmbuild/SOURCES/
               install -m0644 scripts/fetch_deb.py rpmbuild/SOURCES/
               install -m0644 scripts/deb2rpm.py rpmbuild/SOURCES/
-              install -m0644 scripts/deb2rpm-universal.py rpmbuild/SOURCES/
-              install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
+                            install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
               if [[ "$GITHUB_REF" == refs/heads/main ]]; then
                 rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
@@ -82,8 +81,7 @@ jobs:
                 test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
                 rpm -qp --requires "${rpms[0]}" | sort
                 rpm -qpl "${rpms[0]}" | sort
-                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/libexec/claude-desktop-manager/deb2rpm-universal.py"
-                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
+                                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
                 rpm -qp --scripts "${rpms[0]}"
                 cp "${rpms[0]}" /work/dist/
               fi
@@ -240,6 +238,9 @@ jobs:
       PACKAGE_VERSION: ${{ needs.decide-copr-publish.outputs.version }}
       PACKAGE_RELEASE: ${{ needs.decide-copr-publish.outputs.release }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: claude-desktop-manager-rpm

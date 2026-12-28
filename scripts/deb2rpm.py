@@ -7,6 +7,7 @@ import argparse
 import gzip
 import posixpath
 import re
+import resource
 import subprocess
 import sys
 import tarfile
@@ -15,6 +16,50 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 ARCHIVE_SUFFIXES = (".tar.zst", ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.lzma", ".tar")
+MAX_DEB_FILE_SIZE = 1024 * 1024 * 1024
+MAX_ZSTD_OUTPUT_SIZE = 2 * 1024 * 1024 * 1024
+ZSTD_TIMEOUT_SECONDS = 300
+
+
+def run_zstd_decompressor(source, destination):
+    """Decompress zstd into a temporary file with hard time and file-size limits."""
+    def set_output_limit():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (MAX_ZSTD_OUTPUT_SIZE, MAX_ZSTD_OUTPUT_SIZE))
+
+    destination.seek(0)
+    destination.truncate(0)
+    try:
+        result = subprocess.run(
+            ["zstd", "-q", "-d", "-c", str(source)],
+            check=False,
+            stdout=destination,
+            stderr=subprocess.DEVNULL,
+            timeout=ZSTD_TIMEOUT_SECONDS,
+            preexec_fn=set_output_limit,
+        )
+        destination.flush()
+        destination.seek(0, 2)
+        output_size = destination.tell()
+        if result.returncode != 0:
+            raise RuntimeError(
+                "zstd decompression failed or exceeded the "
+                f"{MAX_ZSTD_OUTPUT_SIZE}-byte output limit"
+            )
+        if output_size > MAX_ZSTD_OUTPUT_SIZE:
+            raise RuntimeError(f"zstd output exceeds the {MAX_ZSTD_OUTPUT_SIZE}-byte limit")
+        destination.seek(0)
+    except subprocess.TimeoutExpired as exc:
+        destination.seek(0)
+        destination.truncate(0)
+        raise RuntimeError(f"zstd decompression exceeded the {ZSTD_TIMEOUT_SECONDS}-second timeout") from exc
+    except FileNotFoundError as exc:
+        destination.seek(0)
+        destination.truncate(0)
+        raise RuntimeError("Required command not found: zstd") from exc
+    except Exception:
+        destination.seek(0)
+        destination.truncate(0)
+        raise
 
 
 def run(args, *, capture=False, binary=False, timeout=None):
@@ -135,19 +180,13 @@ def validate_data_archive(data_archive):
     names = []
     members = []
     if str(data_archive).endswith(".tar.zst"):
-        process = subprocess.Popen(["zstd", "-dc", str(data_archive)], stdout=subprocess.PIPE)
-        try:
-            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+        with tempfile.TemporaryFile() as decompressed:
+            run_zstd_decompressor(data_archive, decompressed)
+            with tarfile.open(fileobj=decompressed, mode="r|") as archive:
                 for member in archive:
                     validate_tar_member(member)
                     members.append(member)
                     names.append(archive_listing_name(member))
-        finally:
-            if process.stdout:
-                process.stdout.close()
-            status = process.wait()
-        if status != 0:
-            raise RuntimeError(f"Could not decompress DEB data archive (zstd exit {status})")
     else:
         with tarfile.open(data_archive, mode="r|*") as archive:
             for member in archive:
@@ -192,18 +231,15 @@ def filter_data_archive(source, destination):
             output.addfile(member, payload)
 
     if str(source).endswith(".tar.zst"):
-        process = subprocess.Popen(["zstd", "-dc", str(source)], stdout=subprocess.PIPE)
         try:
-            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
-                with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
-                    copy_members(archive, output)
-        finally:
-            if process.stdout:
-                process.stdout.close()
-            status = process.wait()
-        if status != 0:
+            with tempfile.TemporaryFile() as decompressed:
+                run_zstd_decompressor(source, decompressed)
+                with tarfile.open(fileobj=decompressed, mode="r|") as archive:
+                    with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
+                        copy_members(archive, output)
+        except Exception:
             destination.unlink(missing_ok=True)
-            raise RuntimeError(f"Could not decompress DEB data archive (zstd exit {status})")
+            raise
     else:
         with tarfile.open(source, mode="r|*") as archive:
             with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
@@ -527,6 +563,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     if not deb.is_file():
         parser.error(f"DEB not found: {deb}")
+    if deb.stat().st_size > MAX_DEB_FILE_SIZE:
+        raise RuntimeError(f"DEB exceeds the {MAX_DEB_FILE_SIZE}-byte input limit: {deb}")
 
     with tempfile.TemporaryDirectory(prefix="claude-deb2rpm-") as tmp:
         tmp = Path(tmp)

@@ -25,6 +25,8 @@ REPO_NS = "http://linux.duke.edu/metadata/repo"
 COMMON_NS = "http://linux.duke.edu/metadata/common"
 RPM_MAGIC = b"\xed\xab\xee\xdb"
 SAMPLE_XML = b"<?xml version='1.0'?><metadata/>"
+RPM_FIXTURE = RPM_MAGIC + b"fixture-rpm"
+RPM_FIXTURE_SHA256 = hashlib.sha256(RPM_FIXTURE).hexdigest()
 
 
 def make_repository_documents(version="1.0.0", release="9.fc44", arch="noarch"):
@@ -33,6 +35,8 @@ def make_repository_documents(version="1.0.0", release="9.fc44", arch="noarch"):
         "<name>claude-desktop-manager</name>"
         f'<arch>{arch}</arch><version epoch="0" ver="{version}" rel="{release}"/>'
         '<location href="Packages/c/claude-desktop-manager.rpm"/>'
+        f'<checksum type="sha256">{RPM_FIXTURE_SHA256}</checksum>'
+        f'<size package="{len(RPM_FIXTURE)}" installed="{len(RPM_FIXTURE)}" archive="{len(RPM_FIXTURE)}"/>'
         "</package></metadata>"
     ).encode()
     digest = hashlib.sha256(primary).hexdigest()
@@ -226,35 +230,37 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
         repomd, primary = make_repository_documents(version, release, arch)
 
         def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
-            if url.endswith("repomd.xml"):
-                return repomd
-            if "primary.xml" in url:
-                return primary
-            if url.endswith(".rpm"):
-                return RPM_MAGIC[:read_limit] if read_limit is not None else RPM_MAGIC
-            raise AssertionError(f"Unexpected URL: {url}")
+            return repomd if url.endswith("repomd.xml") else primary
 
-        with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
+        with patch.object(VERIFIER, "fetch", side_effect=fake_fetch), patch.object(
+            VERIFIER, "verify_rpm_artifact"
+        ):
             VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9")
 
-    def test_exact_package_and_four_byte_range_are_verified(self):
+    def test_exact_package_checksum_size_and_header_identity_are_verified(self):
         repomd, primary = make_repository_documents()
-        seen = []
+        base = (
+            "https://download.copr.fedorainfracloud.org/results/"
+            "ehabsas/claude-desktop-manager/fedora-44-x86_64/"
+        )
+        expected_url = base + "Packages/c/claude-desktop-manager.rpm"
 
         def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
-            seen.append((url, method, headers, read_limit, deadline))
-            if url.endswith("repomd.xml"):
-                return repomd
-            if "primary.xml" in url:
-                return primary
-            return RPM_MAGIC
+            return repomd if url.endswith("repomd.xml") else primary
 
-        with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
-            VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9", deadline=123)
-        self.assertEqual(seen[-1][1], "GET")
-        self.assertEqual(seen[-1][2]["Range"], "bytes=0-3")
-        self.assertEqual(seen[-1][3], 4)
-        self.assertEqual(seen[-1][4], 123)
+        with patch.object(VERIFIER, "fetch", side_effect=fake_fetch), patch.object(
+            VERIFIER, "verify_rpm_artifact"
+        ) as verify_rpm:
+            VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9", deadline=9999999999)
+
+        verify_rpm.assert_called_once_with(
+            expected_url,
+            RPM_FIXTURE_SHA256,
+            len(RPM_FIXTURE),
+            ("claude-desktop-manager", "1.0.0", "9.fc44", "noarch"),
+            deadline=9999999999,
+            repository_base=base,
+        )
 
     def test_wrong_version_fails_as_permanent_identity_error(self):
         with self.assertRaises(VERIFIER.RepositoryVerificationError):
@@ -284,9 +290,7 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
         )
 
         def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
-            if url.endswith("repomd.xml"):
-                return repomd
-            return duplicated
+            return repomd if url.endswith("repomd.xml") else duplicated
 
         with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
             with self.assertRaises(VERIFIER.RepositoryVerificationError):
@@ -307,23 +311,6 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
         with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
             with self.assertRaises(VERIFIER.RepositoryNotReady):
                 VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9")
-
-    def test_valid_rpm_magic_passes(self):
-        with patch.object(VERIFIER, "fetch", return_value=RPM_MAGIC) as fetch:
-            VERIFIER.check_rpm_download("https://repo/package.rpm")
-        self.assertEqual(fetch.call_args.kwargs["read_limit"], 4)
-        self.assertEqual(fetch.call_args.kwargs["headers"]["Range"], "bytes=0-3")
-
-    def test_html_response_is_rejected(self):
-        with patch.object(VERIFIER, "fetch", return_value=b"<htm"):
-            with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "invalid lead magic"):
-                VERIFIER.check_rpm_download("https://repo/package.rpm")
-
-    def test_short_and_empty_responses_are_rejected(self):
-        for content in (b"", b"\xed\xab"):
-            with self.subTest(content=content), patch.object(VERIFIER, "fetch", return_value=content):
-                with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "fewer than four"):
-                    VERIFIER.check_rpm_download("https://repo/package.rpm")
 
 
 class FetchBehaviorTests(unittest.TestCase):

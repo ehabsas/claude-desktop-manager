@@ -26,8 +26,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: claude-desktop-manager-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.ref || github.ref_name }}
-  cancel-in-progress: true
+  # Main runs are isolated per commit so later pushes cannot cancel COPR monitoring.
+  # Feature branches and pull requests still cancel superseded validation runs.
+  group: claude-desktop-manager-${{ github.ref == 'refs/heads/main' && github.sha || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   build:

@@ -40,7 +40,7 @@ class VerifiedPackageDownloadTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = __import__("pathlib").Path(directory) / "package.deb"
             with patch("scripts.fetch_deb.urllib.request.urlopen", return_value=io.BytesIO(payload)):
-                actual = fetch_deb.download_verified_package("https://example.invalid/package.deb", target, expected)
+                actual = fetch_deb.download_verified_package("https://example.invalid/package.deb", target, expected, len(payload))
             self.assertEqual(actual, expected)
             self.assertEqual(target.read_bytes(), payload)
             self.assertEqual(list(target.parent.glob("*.part")), [])
@@ -52,7 +52,7 @@ class VerifiedPackageDownloadTests(unittest.TestCase):
             target = __import__("pathlib").Path(directory) / "package.deb"
             with patch("scripts.fetch_deb.urllib.request.urlopen", return_value=io.BytesIO(payload)):
                 with self.assertRaisesRegex(RuntimeError, "SHA256 mismatch"):
-                    fetch_deb.download_verified_package("https://example.invalid/package.deb", target, expected)
+                    fetch_deb.download_verified_package("https://example.invalid/package.deb", target, expected, len(payload))
             self.assertFalse(target.exists())
             self.assertEqual(list(target.parent.glob("*.part")), [])
 
@@ -61,7 +61,7 @@ class VerifiedPackageDownloadTests(unittest.TestCase):
             target = __import__("pathlib").Path(directory) / "package.deb"
             with patch("scripts.fetch_deb.urllib.request.urlopen") as urlopen:
                 with self.assertRaisesRegex(RuntimeError, "Invalid SHA256"):
-                    fetch_deb.download_verified_package("https://example.invalid/package.deb", target, "bad")
+                    fetch_deb.download_verified_package("https://example.invalid/package.deb", target, "bad", 1)
             urlopen.assert_not_called()
 
 
@@ -94,7 +94,7 @@ class SignedAptIndexTests(unittest.TestCase):
             "Origin: Anthropic\n"
             f"{expiry}"
             "SHA256:\n"
-            f" {digest} 123 main/binary-{architecture}/Packages\n"
+            f" {digest} {len(index_bytes)} main/binary-{architecture}/Packages\n"
             "-----BEGIN PGP SIGNATURE-----\n"
             "test signature data\n"
         ).encode()
@@ -117,7 +117,7 @@ class SignedAptIndexTests(unittest.TestCase):
         release = (
             "Origin: Anthropic\n"
             "SHA256:\n"
-            f" {digest} 123 main/binary-amd64/Packages\n"
+            f" {digest} {len(index)} main/binary-amd64/Packages\n"
         ).encode()
         download.side_effect = [b"public key", OSError("InRelease unavailable"),
                                 release, b"detached signature"]
@@ -133,7 +133,7 @@ class SignedAptIndexTests(unittest.TestCase):
         release = (
             "Origin: Anthropic\n"
             "SHA256:\n"
-            f" {digest} 123 main/binary-amd64/Packages\n"
+            f" {digest} {len(index)} main/binary-amd64/Packages\n"
         ).encode()
         download.side_effect = [b"public key", self.make_inrelease(index), release, b"detached signature"]
         self.configure_gpg(run, verification_results=[(1, "BAD signature"), (0, "")])
@@ -166,6 +166,20 @@ class SignedAptIndexTests(unittest.TestCase):
         download.side_effect = [b"public key", self.make_inrelease(b"different index")]
         self.configure_gpg(run)
         with self.assertRaisesRegex(RuntimeError, "Packages index SHA256 mismatch"):
+            fetch_deb.verify_signed_index(index, "amd64")
+
+    @patch("scripts.fetch_deb.subprocess.run")
+    @patch("scripts.fetch_deb.download_bytes")
+    def test_rejects_packages_size_mismatch(self, download, run):
+        index = b"Package: claude-desktop\\n"
+        release = self.make_inrelease(index)
+        wrong_size_release = release.replace(
+            f" {len(index)} main/binary-amd64/Packages".encode(),
+            f" {len(index) + 1} main/binary-amd64/Packages".encode(),
+        )
+        download.side_effect = [b"public key", wrong_size_release]
+        self.configure_gpg(run)
+        with self.assertRaisesRegex(RuntimeError, "Packages index size mismatch"):
             fetch_deb.verify_signed_index(index, "amd64")
 
     @patch("scripts.fetch_deb.subprocess.run")

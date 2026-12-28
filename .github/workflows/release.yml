@@ -102,13 +102,13 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
-          test "\${#manager_rpms[@]}" -eq 1
+          test "${#manager_rpms[@]}" -eq 1
           docker run --rm \
-            -v "\${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
             fedora:45 bash -euo pipefail -c '
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
-              test "\${#manager_rpms[@]}" -eq 1
-              dnf -y install "\${manager_rpms[0]}"
+              test "${#manager_rpms[@]}" -eq 1
+              dnf -y install "${manager_rpms[0]}"
               install -d -m0755 /run/lock /var/cache/claude-desktop-manager
               if [[ ! -e /run/lock/claude-desktop-manager.lock ]]; then
                 install -m0600 /dev/null /run/lock/claude-desktop-manager.lock

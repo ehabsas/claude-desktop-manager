@@ -178,7 +178,7 @@ jobs:
 
   publish-copr:
     name: Submit new package version to COPR
-    needs: [build, decide-copr-publish]
+    needs: [build, integration-build, decide-copr-publish]
     if: ${{ needs.decide-copr-publish.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20

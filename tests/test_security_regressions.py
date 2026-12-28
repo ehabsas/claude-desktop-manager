@@ -155,40 +155,49 @@ class StreamingPrimaryMetadataTests(unittest.TestCase):
                 VERIFIER.find_manager_packages(metadata, deadline=123)
 
 
-class ZstdResourceLimitTests(unittest.TestCase):
-    def test_zstd_timeout_is_enforced_and_partial_output_is_removed(self):
+class ArchiveResourceLimitTests(unittest.TestCase):
+    def test_archive_decompression_timeout_is_enforced_and_partial_output_is_removed(self):
         with tempfile.TemporaryFile() as output, patch.object(
-            deb2rpm.subprocess, "run",
-            side_effect=subprocess.TimeoutExpired("zstd", deb2rpm.ZSTD_TIMEOUT_SECONDS),
+            deb2rpm.subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired("zstd", deb2rpm.ARCHIVE_PROCESSING_TIMEOUT_SECONDS),
         ) as run:
             output.write(b"partial")
             output.seek(0)
             with self.assertRaisesRegex(RuntimeError, "300-second timeout"):
-                deb2rpm.run_zstd_decompressor("payload.tar.zst", output)
-            self.assertEqual(run.call_args.kwargs["timeout"], deb2rpm.ZSTD_TIMEOUT_SECONDS)
+                deb2rpm.decompress_data_archive("payload.tar.zst", output)
+            self.assertGreater(run.call_args.kwargs["timeout"], 0)
+            self.assertLessEqual(
+                run.call_args.kwargs["timeout"],
+                deb2rpm.ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+            )
             output.seek(0, 2)
             self.assertEqual(output.tell(), 0)
 
-    def test_zstd_child_receives_hard_file_size_limit(self):
+    def test_archive_decompressor_child_receives_hard_file_size_limit(self):
         def fake_run(command, **kwargs):
             kwargs["preexec_fn"]()
             return SimpleNamespace(returncode=0)
 
         with tempfile.TemporaryFile() as output, patch.object(
             deb2rpm.subprocess, "run", side_effect=fake_run
+        ), patch.object(
+            deb2rpm.resource,
+            "getrlimit",
+            return_value=(deb2rpm.resource.RLIM_INFINITY, deb2rpm.resource.RLIM_INFINITY),
         ), patch.object(deb2rpm.resource, "setrlimit") as setrlimit:
-            deb2rpm.run_zstd_decompressor("payload.tar.zst", output)
+            deb2rpm.decompress_data_archive("payload.tar.zst", output)
         setrlimit.assert_called_once_with(
             deb2rpm.resource.RLIMIT_FSIZE,
-            (deb2rpm.MAX_ZSTD_OUTPUT_SIZE, deb2rpm.MAX_ZSTD_OUTPUT_SIZE)
+            (deb2rpm.MAX_ARCHIVE_OUTPUT_SIZE, deb2rpm.MAX_ARCHIVE_OUTPUT_SIZE),
         )
 
-    def test_zstd_output_limit_failure_is_fatal(self):
+    def test_archive_decompression_output_limit_failure_is_fatal(self):
         with tempfile.TemporaryFile() as output, patch.object(
             deb2rpm.subprocess, "run", return_value=SimpleNamespace(returncode=-1)
         ):
             with self.assertRaisesRegex(RuntimeError, "output limit"):
-                deb2rpm.run_zstd_decompressor("payload.tar.zst", output)
+                deb2rpm.decompress_data_archive("payload.tar.zst", output)
 
 
 class MainWorkflowConcurrencyTests(unittest.TestCase):

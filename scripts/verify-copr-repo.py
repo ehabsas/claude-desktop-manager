@@ -191,7 +191,7 @@ def fetch(url, method="GET", headers=None, read_limit=None, deadline=None,
                 timeout = _remaining(deadline)
                 _set_response_timeout(response, timeout)
                 try:
-                    chunk = response.read(remaining_bytes)
+                    chunk = _read_response_chunk(response, remaining_bytes)
                 except socket.timeout as exc:
                     raise TransientRepositoryError(
                         f"Timed out reading repository response: {url}"
@@ -212,7 +212,7 @@ def fetch(url, method="GET", headers=None, read_limit=None, deadline=None,
             if max_bytes is not None:
                 amount = min(amount, max_bytes + 1 - total_bytes)
             try:
-                chunk = response.read(amount)
+                chunk = _read_response_chunk(response, amount)
             except socket.timeout as exc:
                 raise TransientRepositoryError(
                     f"Timed out reading repository response: {url}"

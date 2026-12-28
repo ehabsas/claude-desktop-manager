@@ -8,6 +8,7 @@ import importlib.util
 import io
 import lzma
 import socket
+import time
 import unittest
 import urllib.error
 import xml.etree.ElementTree as ET
@@ -317,7 +318,7 @@ class FetchBehaviorTests(unittest.TestCase):
     @patch("urllib.request.urlopen")
     def test_fetch_uses_get_range_and_deadline_timeout(self, urlopen):
         response = MagicMock()
-        response.__enter__.return_value.read.side_effect = [RPM_MAGIC, b""]
+        response.__enter__.return_value.read1.side_effect = [RPM_MAGIC, b""]
         urlopen.return_value = response
         with patch.object(VERIFIER.time, "monotonic", return_value=100):
             result = VERIFIER.fetch(
@@ -342,13 +343,39 @@ class FetchBehaviorTests(unittest.TestCase):
     @patch("urllib.request.urlopen")
     def test_fetch_rejects_response_over_byte_limit(self, urlopen):
         response = MagicMock()
-        response.__enter__.return_value.read.side_effect = [b"1234"]
+        response.__enter__.return_value.read1.side_effect = [b"1234"]
         urlopen.return_value = response
         with self.assertRaisesRegex(
             VERIFIER.RepositoryVerificationError, "exceeds the 3-byte limit"
         ):
             VERIFIER.fetch("https://repo.example/file", max_bytes=3)
 
+
+
+    def test_fetch_enforces_deadline_between_trickled_metadata_chunks(self):
+        class SlowResponse(io.BytesIO):
+            def geturl(self):
+                return "https://repo.example/repodata/primary.xml"
+
+            def read1(self, amount=-1):
+                time.sleep(0.02)
+                return super().read1(min(amount, 1))
+
+            def read(self, *args, **kwargs):
+                raise AssertionError("fetch() must use partial response reads")
+
+        for read_options in ({"max_bytes": 64}, {"read_limit": 64}):
+            with self.subTest(read_options=read_options), patch(
+                "urllib.request.urlopen",
+                return_value=SlowResponse(b"abcdef"),
+            ):
+                deadline = time.monotonic() + 0.005
+                with self.assertRaises(VERIFIER.RepositoryDeadlineExceeded):
+                    VERIFIER.fetch(
+                        "https://repo.example/repodata/primary.xml",
+                        deadline=deadline,
+                        **read_options,
+                    )
 
 class RepositoryPropagationTests(unittest.TestCase):
     def test_missing_metadata_retries_then_succeeds(self):

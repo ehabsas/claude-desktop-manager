@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 readonly monitor="scripts/monitor-copr-build.sh"
-readonly temporary="$(mktemp -d)"
+temporary="$(mktemp -d)"
+readonly temporary
 trap 'rm -rf -- "$temporary"' EXIT
 mkdir -p "$temporary/bin" "$temporary/home"
 cat > "$temporary/bin/dnf" <<'STUB'

@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 import subprocess
 import shutil
+import gzip
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ from scripts.deb2rpm import (
     validate_data_archive,
     convert_debian_dependencies,
     control_fields,
+    decompress_data_archive,
+    extract_changelog,
     filter_data_archive,
     resolve_fedora_package,
     rpm_architecture,
@@ -71,6 +74,110 @@ class DebianMetadataTests(unittest.TestCase):
             names = validate_data_archive(archive_path)
         self.assertIn("usr/share/claude-desktop/", names)
         self.assertIn("usr/share/claude-desktop/app", names)
+
+    def test_supported_compressed_archive_formats_are_validated(self):
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            variants = (
+                ("payload.tar.gz", "w:gz"),
+                ("payload.tar.bz2", "w:bz2"),
+                ("payload.tar.xz", "w:xz"),
+            )
+            for filename, mode in variants:
+                archive_path = directory / filename
+                with tarfile.open(archive_path, mode) as archive:
+                    payload = b"bounded payload"
+                    member = tarfile.TarInfo("usr/share/claude-desktop/readme")
+                    member.size = len(payload)
+                    archive.addfile(member, io.BytesIO(payload))
+                with self.subTest(filename=filename):
+                    self.assertIn(
+                        "usr/share/claude-desktop/readme",
+                        validate_data_archive(archive_path),
+                    )
+
+            raw_tar = directory / "payload.tar"
+            with tarfile.open(raw_tar, "w") as archive:
+                payload = b"lzma and zstd payload"
+                member = tarfile.TarInfo("usr/share/claude-desktop/readme")
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+
+            if shutil.which("xz"):
+                lzma_archive = directory / "payload.tar.lzma"
+                with lzma_archive.open("wb") as output:
+                    subprocess.run(
+                        ["xz", "--format=lzma", "-c", str(raw_tar)],
+                        check=True,
+                        stdout=output,
+                    )
+                self.assertIn(
+                    "usr/share/claude-desktop/readme",
+                    validate_data_archive(lzma_archive),
+                )
+
+            if shutil.which("zstd"):
+                zstd_archive = directory / "payload.tar.zst"
+                with zstd_archive.open("wb") as output:
+                    subprocess.run(["zstd", "-q", "-c", str(raw_tar)], check=True, stdout=output)
+                self.assertIn(
+                    "usr/share/claude-desktop/readme",
+                    validate_data_archive(zstd_archive),
+                )
+
+    def test_archive_decompression_enforces_output_limit_and_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar.gz"
+            source.write_bytes(b"compressed")
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_OUTPUT_SIZE", 4):
+                def oversized_output(_command, **kwargs):
+                    kwargs["stdout"].write(b"12345")
+                    return SimpleNamespace(returncode=0)
+
+                with tempfile.TemporaryFile() as destination:
+                    with patch("scripts.deb2rpm.subprocess.run", side_effect=oversized_output):
+                        with self.assertRaisesRegex(RuntimeError, "decompressed output exceeds"):
+                            decompress_data_archive(source, destination)
+                    destination.seek(0, 2)
+                    self.assertEqual(destination.tell(), 0)
+
+    def test_archive_decompression_timeout_cleans_up(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar.xz"
+            source.write_bytes(b"compressed")
+            with tempfile.TemporaryFile() as destination:
+                destination.write(b"stale")
+                with patch(
+                    "scripts.deb2rpm.subprocess.run",
+                    side_effect=subprocess.TimeoutExpired(["xz", "-d"], 300),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "decompression exceeded"):
+                        decompress_data_archive(source, destination)
+                destination.seek(0, 2)
+                self.assertEqual(destination.tell(), 0)
+
+    def test_archive_member_count_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w") as archive:
+                for name in ("usr/share/one", "usr/share/two"):
+                    member = tarfile.TarInfo(name)
+                    archive.addfile(member, io.BytesIO(b""))
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_MEMBERS", 1):
+                with self.assertRaisesRegex(RuntimeError, "exceeds the 1-member limit"):
+                    validate_data_archive(source)
+
+    def test_compressed_changelog_output_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar.gz"
+            compressed = gzip.compress(b"changelog entry " * 20)
+            with tarfile.open(source, "w:gz") as archive:
+                member = tarfile.TarInfo("usr/share/doc/claude-desktop/changelog.gz")
+                member.size = len(compressed)
+                archive.addfile(member, io.BytesIO(compressed))
+            with patch("scripts.deb2rpm.MAX_CHANGELOG_SIZE", 128):
+                with self.assertRaisesRegex(RuntimeError, "Decompressed DEB changelog exceeds"):
+                    extract_changelog(source)
 
     def test_tar_directory_listing_keeps_trailing_slash(self):
         member = __import__("tarfile").TarInfo("usr/share")

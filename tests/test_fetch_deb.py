@@ -15,6 +15,43 @@ from scripts import fetch_deb
 FINGERPRINT = fetch_deb.KEY_FINGERPRINT
 
 
+class GpgDeadlineEnforcementTests(unittest.TestCase):
+    @patch("scripts.fetch_deb.subprocess.run")
+    def test_gpg_process_receives_remaining_deadline_timeout(self, run):
+        run.return_value = SimpleNamespace(returncode=0)
+        with patch("scripts.fetch_deb.time.monotonic", side_effect=[10.0, 11.0]):
+            result = fetch_deb.run_gpg_command(
+                ["gpg", "--version"], deadline=20.0, check=True
+            )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(run.call_args.kwargs["timeout"], 10.0)
+
+    @patch("scripts.fetch_deb.subprocess.run")
+    def test_expired_deadline_prevents_gpg_process_start(self, run):
+        with patch("scripts.fetch_deb.time.monotonic", return_value=20.0):
+            with self.assertRaisesRegex(TimeoutError, "APT download deadline exceeded"):
+                fetch_deb.run_gpg_command(["gpg", "--version"], deadline=19.0)
+        run.assert_not_called()
+
+    @patch(
+        "scripts.fetch_deb.subprocess.run",
+        side_effect=fetch_deb.subprocess.TimeoutExpired("gpg", 1),
+    )
+    def test_gpg_subprocess_timeout_becomes_clear_timeout_error(self, _run):
+        with self.assertRaisesRegex(TimeoutError, "verification deadline exceeded while running gpg"):
+            fetch_deb.run_gpg_command(
+                ["gpg", "--version"], deadline=fetch_deb.time.monotonic() + 10
+            )
+
+    @patch("scripts.fetch_deb.subprocess.run")
+    def test_deadline_is_checked_again_after_gpg_returns(self, run):
+        run.return_value = SimpleNamespace(returncode=0)
+        with patch("scripts.fetch_deb.time.monotonic", side_effect=[10.0, 20.0]):
+            with self.assertRaisesRegex(TimeoutError, "APT download deadline exceeded"):
+                fetch_deb.run_gpg_command(["gpg", "--version"], deadline=15.0)
+        run.assert_called_once()
+
+
 class DebianVersionComparisonTests(unittest.TestCase):
     @patch("scripts.fetch_deb.subprocess.run")
     def test_dpkg_greater_result(self, run):
@@ -139,6 +176,8 @@ class SignedAptIndexTests(unittest.TestCase):
         self.configure_gpg(run, verification_results=[(1, "BAD signature"), (0, "")])
         self.assertEqual(fetch_deb.verify_signed_index(index, "amd64"), "Release.gpg")
         self.assertEqual(run.call_count, 5)
+        for call in run.call_args_list:
+            self.assertGreater(call.kwargs.get("timeout", 0), 0)
 
     @patch("scripts.fetch_deb.subprocess.run")
     @patch("scripts.fetch_deb.download_bytes")

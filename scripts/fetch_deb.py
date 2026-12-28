@@ -37,6 +37,19 @@ def deadline_remaining(deadline):
     return remaining
 
 
+def run_gpg_command(command, *, deadline, **kwargs):
+    """Run one GPG/GPGV process within the shared APT verification deadline."""
+    timeout = deadline_remaining(deadline)
+    try:
+        result = subprocess.run(command, timeout=timeout, **kwargs)
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(
+            f"Anthropic APT verification deadline exceeded while running {command[0]}"
+        ) from exc
+    deadline_remaining(deadline)
+    return result
+
+
 def set_response_timeout(response, timeout):
     """Set the timeout for the next blocking HTTP read when a socket is exposed."""
     candidates = (
@@ -224,8 +237,9 @@ def verify_signed_index(index_bytes, architecture, deadline=None):
         if inrelease_bytes is not None:
             inrelease_path.write_bytes(inrelease_bytes)
 
-        fingerprint = subprocess.run(
+        fingerprint = run_gpg_command(
             ["gpg", "--batch", "--with-colons", "--show-keys", str(key_path)],
+            deadline=deadline,
             check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         ).stdout
         primary_fingerprints = []
@@ -246,21 +260,24 @@ def verify_signed_index(index_bytes, architecture, deadline=None):
 
         gnupg_home = directory / "gnupg"
         gnupg_home.mkdir(mode=0o700)
-        subprocess.run(
+        run_gpg_command(
             ["gpg", "--homedir", str(gnupg_home), "--batch", "--import", str(key_path)],
+            deadline=deadline,
             check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         with keyring_path.open("wb") as keyring_file:
-            subprocess.run(
+            run_gpg_command(
                 ["gpg", "--homedir", str(gnupg_home), "--batch", "--export", KEY_FINGERPRINT],
+                deadline=deadline,
                 check=True, stdout=keyring_file, stderr=subprocess.PIPE,
             )
         if keyring_path.stat().st_size == 0:
             raise RuntimeError("Could not export the pinned Anthropic signing key")
 
         if inrelease_bytes is not None:
-            verification = subprocess.run(
+            verification = run_gpg_command(
                 ["gpgv", "--keyring", str(keyring_path), str(inrelease_path)],
+                deadline=deadline,
                 check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
         else:
@@ -280,8 +297,9 @@ def verify_signed_index(index_bytes, architecture, deadline=None):
                 signature_bytes = download_bytes(BASE + "dists/stable/Release.gpg", max_bytes=MAX_SIGNING_KEY_SIZE, deadline=deadline)
                 release_path.write_bytes(release_bytes)
                 signature_path.write_bytes(signature_bytes)
-                detached_verification = subprocess.run(
+                detached_verification = run_gpg_command(
                     ["gpgv", "--keyring", str(keyring_path), str(signature_path), str(release_path)],
+                    deadline=deadline,
                     check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
                 if detached_verification.returncode != 0:

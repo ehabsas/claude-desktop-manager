@@ -87,6 +87,39 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
+  integration-build:
+    name: Build and install Claude Desktop locally (Fedora 45 x86_64)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: claude-desktop-manager-rpm
+          path: dist
+      - name: Exercise the complete local build and install path
+        run: |
+          set -euo pipefail
+          mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
+          test "\${#manager_rpms[@]}" -eq 1
+          docker run --rm \
+            -v "\${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            fedora:45 bash -euo pipefail -c '
+              mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
+              test "\${#manager_rpms[@]}" -eq 1
+              dnf -y install "\${manager_rpms[0]}"
+              install -d -m0755 /run/lock /var/cache/claude-desktop-manager
+              if [[ ! -e /run/lock/claude-desktop-manager.lock ]]; then
+                install -m0600 /dev/null /run/lock/claude-desktop-manager.lock
+              fi
+              chmod 0600 /run/lock/claude-desktop-manager.lock
+              claude-desktop-manager install
+              rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n" claude-desktop
+              dnf -y remove claude-desktop
+              ! rpm -q claude-desktop
+            '
+
   decide-copr-publish:
     name: Decide whether COPR publishing is requested
     needs: build

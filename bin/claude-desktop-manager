@@ -1,29 +1,51 @@
 #!/usr/bin/bash
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 Ehab El-Gedawy
 set -Eeuo pipefail
-readonly API_URL="https://api.github.com/repos/ehabsas/claude-desktop/releases/latest"
-readonly RELEASE_BASE="https://github.com/ehabsas/claude-desktop/releases/download"
+
 readonly PACKAGE_NAME="claude-desktop"
-WORK_DIR="${CLAUDE_DESKTOP_MANAGER_CACHE:-/var/cache/claude-desktop-manager}"
+readonly PACKAGING_RELEASE="1"
 readonly LOCK_FILE="/run/lock/claude-desktop-manager.lock"
-readonly CONNECT_TIMEOUT=20
-readonly MAX_TIME=300
+
+WORK_DIR="${CLAUDE_DESKTOP_MANAGER_CACHE:-/var/cache/claude-desktop-manager}"
 TEMP_DIR=""
-trap '[[ -z "$TEMP_DIR" || ! -d "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"' EXIT
 CURRENT_STEP="Starting"
+
+if [[ -n "${CLAUDE_DESKTOP_MANAGER_LIBEXEC:-}" ]]; then
+    LIBEXEC_DIR="$CLAUDE_DESKTOP_MANAGER_LIBEXEC"
+elif [[ -d "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" ]]; then
+    LIBEXEC_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" && pwd)"
+else
+    LIBEXEC_DIR="/usr/libexec/claude-desktop-manager"
+fi
+
 log() { printf '[claude-desktop-manager] %s\n' "$*"; }
 step() { CURRENT_STEP="$*"; printf '\n==> %s\n' "$CURRENT_STEP"; }
 die() { printf '\n[claude-desktop-manager] ERROR: %s\n' "$*" >&2; exit 1; }
-on_error() { local status=$?; printf '\n[claude-desktop-manager] ERROR: Failed while: %s (exit code %s).\n' "${CURRENT_STEP}" "${status}" >&2; exit "$status"; }
+on_error() {
+    local status=$?
+    printf '\n[claude-desktop-manager] ERROR: Failed while: %s (exit code %s).\n' "$CURRENT_STEP" "$status" >&2
+    exit "$status"
+}
+cleanup() {
+    [[ -z "$TEMP_DIR" || ! -d "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"
+}
+trap cleanup EXIT
 trap on_error ERR
+
 require_tools() {
     local tool
     step "Checking required commands"
-    for tool in curl jq rpm dnf sha256sum awk numfmt flock python3 mktemp stat; do
+    for tool in rpm dnf jq python3 gpg gpgv dpkg flock mktemp stat numfmt; do
         command -v "$tool" >/dev/null 2>&1 || die "Required command not found: $tool"
     done
     python3 -c 'import rpm' >/dev/null 2>&1 || die "python3-rpm bindings are required."
-    log "All required commands are available."
+    [[ -f "$LIBEXEC_DIR/fetch_deb.py" && -f "$LIBEXEC_DIR/deb2rpm.py" \
+        && -f "$LIBEXEC_DIR/deb2rpm-universal.py" && -x "$LIBEXEC_DIR/validate-rpm.sh" ]] \
+        || die "The packaged build scripts are missing from $LIBEXEC_DIR."
+    log "Required commands and packaged build scripts are available."
 }
+
 platform() {
     local fedora arch
     fedora="$(rpm -E '%{fedora}')"
@@ -32,186 +54,249 @@ platform() {
     [[ "$arch" == x86_64 || "$arch" == aarch64 ]] || die "Unsupported architecture: $arch."
     printf '%s %s\n' "$fedora" "$arch"
 }
-latest_release() {
-    curl --fail --silent --show-error --location --retry 3 --retry-delay 2 \
-        --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" \
-        --header 'Accept: application/vnd.github+json' \
-        --header 'X-GitHub-Api-Version: 2022-11-28' "$API_URL"
+
+installed_label() {
+    rpm -q --qf '%{EPOCHNUM} %{VERSION} %{RELEASE}\n' "$PACKAGE_NAME" 2>/dev/null || true
 }
-installed_label() { rpm -q --qf '%{EPOCHNUM} %{VERSION} %{RELEASE}\n' "$PACKAGE_NAME" 2>/dev/null || true; }
+
 rpm_label_compare() {
     python3 - "$@" <<'PY'
-import rpm, sys
+import rpm
+import sys
 print(rpm.labelCompare(tuple(sys.argv[1:4]), tuple(sys.argv[4:7])))
 PY
 }
-validate_release_version() {
-    local version="$1"
-    [[ "$version" =~ ^[A-Za-z0-9][A-Za-z0-9._+~^]*$ && "$version" != *".."* ]] || die "GitHub returned an unsafe or invalid release version."
+
+rpm_evr_for_upstream() {
+    local deb_version="$1" fedora="$2"
+    PYTHONPATH="$LIBEXEC_DIR" python3 - "$deb_version" "$PACKAGING_RELEASE" "$fedora" <<'PY'
+import sys
+from deb2rpm import rpm_version
+
+epoch_field, version, release = rpm_version(sys.argv[1], sys.argv[2])
+epoch = epoch_field.split(":", 1)[1].strip() if epoch_field else "0"
+print(epoch, version, f"{release}.fc{sys.argv[3]}")
+PY
 }
-select_asset() {
-    local json="$1" version="$2" fedora="$3" arch="$4" prefix suffix
-    prefix="$PACKAGE_NAME-$version-"; suffix=".fc$fedora.$arch.rpm"
-    jq -cer --arg prefix "$prefix" --arg suffix "$suffix" '
-      [.assets[]? | select((.name // "") | startswith($prefix) and endswith($suffix))]
-      | if length == 1 then .[0] else error("expected exactly one matching RPM asset") end
-    ' <<< "$json"
-}
-asset_release() {
-    local name="$1" version="$2" fedora="$3" arch="$4" prefix suffix release
-    prefix="$PACKAGE_NAME-$version-"; suffix=".fc$fedora.$arch.rpm"
-    [[ "$name" != */* && "$name" != *\\* && "$name" != *".."* ]] || return 1
-    [[ "$name" == "$prefix"*"$suffix" ]] || return 1
-    release="${name#"$prefix"}"
-    release="${release%"$suffix"}"
-    [[ "$release" =~ ^[A-Za-z0-9][A-Za-z0-9._+~^]*$ && "$release" != *".."* ]] || return 1
-    printf '%s.fc%s\n' "$release" "$fedora"
-}
+
 validate_cache_dir() {
     local uid gid mode
-    [[ -d "$WORK_DIR" && ! -L "$WORK_DIR" ]] || die "The RPM cache directory is missing or is not a real directory: $WORK_DIR"
+    [[ -d "$WORK_DIR" && ! -L "$WORK_DIR" ]] || die "The build cache is missing or is not a real directory: $WORK_DIR"
     read -r uid gid mode <<< "$(stat -c '%u %g %a' -- "$WORK_DIR")"
-    [[ "$uid" == 0 && "$gid" == 0 ]] || die "The RPM cache directory must be owned by root:root."
-    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || die "Unable to validate RPM cache directory permissions."
-    (( (8#$mode & 0022) == 0 )) || die "The RPM cache directory must not be group- or world-writable."
+    [[ "$uid" == 0 && "$gid" == 0 ]] || die "The build cache must be owned by root:root."
+    [[ "$mode" =~ ^[0-7]{3,4}$ ]] || die "Unable to validate build cache permissions."
+    (( (8#$mode & 0022) == 0 )) || die "The build cache must not be group- or world-writable."
 }
+
 ensure_lock_file() {
     local metadata
-    [[ -f "$LOCK_FILE" && ! -L "$LOCK_FILE" ]] || die "The lock file is missing, not regular, or is a symlink: $LOCK_FILE"
+    [[ -f "$LOCK_FILE" && ! -L "$LOCK_FILE" ]] || die "The operation lock is missing, not regular, or is a symlink: $LOCK_FILE"
     metadata="$(stat -c '%u:%g:%a' -- "$LOCK_FILE")"
-    [[ "$metadata" == 0:0:600 ]] || die "The lock file must be owned by root:root with mode 0600 (found $metadata)."
+    [[ "$metadata" == 0:0:600 ]] || die "The operation lock must be owned by root:root with mode 0600 (found $metadata)."
 }
-validate_rpm() {
-    local file="$1" version="$2" release="$3" fedora="$4" arch="$5" metadata name rpmver rpmrel rpmarch
-    metadata="$(rpm -qp --qf '%{NAME} %{VERSION} %{RELEASE} %{ARCH}\n' "$file")" || die "Downloaded file is not a valid RPM."
-    read -r name rpmver rpmrel rpmarch <<< "$metadata"
-    [[ "$name" == "$PACKAGE_NAME" && "$rpmver" == "$version" && "$rpmrel" == "$release" && "$rpmarch" == "$arch" ]] || die "RPM metadata does not match selected asset."
-    [[ "$rpmrel" == *".fc$fedora" || "$rpmrel" == *".fc$fedora." ]] || die "RPM targets another Fedora release."
+
+create_workspace() {
+    local parent="$1"
+    TEMP_DIR="$(mktemp -d "$parent/.build.XXXXXXXX")"
+    chmod 0700 "$TEMP_DIR"
 }
-verify_checksums() {
-    local rpm_file="$1" checksums_file="$2" asset_name="$3" api_digest="$4" expected_sum actual_sum expected_digest
-    expected_sum="$(awk -v name="$asset_name" '
-        NF == 2 {
-            file = $2
-            sub(/^\*/, "", file)
-            sub(/^\.\//, "", file)
-            n = split(file, parts, "/")
-            if (parts[n] == name) {
-                if (length($1) != 64 || $1 !~ /^[[:xdigit:]]+$/) invalid = 1
-                print $1
-                matches++
-            }
-        }
-        END { if (matches != 1 || invalid) exit 1 }
-    ' "$checksums_file")" || die "Expected exactly one valid SHA-256 entry for $asset_name."
-    [[ "$api_digest" =~ ^sha256:[[:xdigit:]]{64}$ ]] || die "GitHub API asset digest missing or invalid."
-    actual_sum="$(sha256sum "$rpm_file" | awk '{print $1}')"
-    [[ "${actual_sum,,}" == "${expected_sum,,}" ]] || die "SHA256SUMS verification failed."
-    expected_digest="${api_digest#sha256:}"
-    [[ "${expected_digest,,}" == "${actual_sum,,}" ]] || die "GitHub API digest mismatch."
+
+fetch_metadata() {
+    local arch="$1" output="$TEMP_DIR/metadata/$1"
+    mkdir -p "$output"
+    step "Verifying Anthropic's signed APT metadata for $arch"
+    python3 "$LIBEXEC_DIR/fetch_deb.py" \
+        --architecture "$arch" --metadata-only --output-dir "$output" >/dev/null
+    [[ -s "$output/upstream.json" ]] || die "Anthropic metadata was not written for $arch."
 }
+
+load_upstream_metadata() {
+    local amd64_file="$TEMP_DIR/metadata/amd64/upstream.json"
+    local arm64_file="$TEMP_DIR/metadata/arm64/upstream.json"
+    local amd64_version arm64_version
+    fetch_metadata amd64
+    fetch_metadata arm64
+    jq -e '.architecture == "amd64" and (.size | type == "number" and . > 0)' "$amd64_file" >/dev/null \
+        || die "Invalid signed amd64 package metadata."
+    jq -e '.architecture == "arm64" and (.size | type == "number" and . > 0)' "$arm64_file" >/dev/null \
+        || die "Invalid signed arm64 package metadata."
+    amd64_version="$(jq -er '.version' "$amd64_file")"
+    arm64_version="$(jq -er '.version' "$arm64_file")"
+    [[ "$amd64_version" == "$arm64_version" ]] \
+        || die "Anthropic publishes different stable versions: amd64=$amd64_version, arm64=$arm64_version."
+    printf '%s\n' "$amd64_version"
+}
+
+total_download_size() {
+    jq -s 'map(.size) | add' \
+        "$TEMP_DIR/metadata/amd64/upstream.json" \
+        "$TEMP_DIR/metadata/arm64/upstream.json"
+}
+
 show_status() {
-    local release version current fedora arch asset asset_name asset_size asset_size_human candidate_release epoch installed_ver installed_rel comparison
-    step "Checking the latest stable Claude Desktop release on GitHub"
-    release="$(latest_release)" || die "Unable to query the latest GitHub release."
-    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"$release")" || die "Invalid GitHub release tag."
-    validate_release_version "$version"
-    current="$(installed_label)"
+    local fedora arch version expected current installed_epoch installed_version installed_release
+    local candidate_epoch candidate_version candidate_release comparison size size_human
+    step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
-    asset="$(select_asset "$release" "$version" "$fedora" "$arch")" || die "No unique matching RPM asset."
-    asset_name="$(jq -er '.name' <<<"$asset")"
-    asset_size="$(jq -er '.size' <<<"$asset")"
-    candidate_release="$(asset_release "$asset_name" "$version" "$fedora" "$arch")" || die "Invalid RPM asset filename."
-    [[ "$asset_size" =~ ^[0-9]+$ ]] || die "Invalid asset size."
-    asset_size_human="$(numfmt --to=iec-i --suffix=B "$asset_size")"
+    TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claude-desktop-manager-check.XXXXXXXX")"
+    version="$(load_upstream_metadata)"
+    expected="$(rpm_evr_for_upstream "$version" "$fedora")"
+    read -r candidate_epoch candidate_version candidate_release <<< "$expected"
+    current="$(installed_label)"
     if [[ -z "$current" ]]; then
-        printf 'Claude Desktop is not installed. Latest available: %s-%s\n' "$version" "$candidate_release"
+        printf 'Claude Desktop is not installed. Latest available: %s-%s\n' "$candidate_version" "$candidate_release"
     else
-        read -r epoch installed_ver installed_rel <<<"$current"
-        comparison="$(rpm_label_compare 0 "$version" "$candidate_release" "$epoch" "$installed_ver" "$installed_rel")"
+        read -r installed_epoch installed_version installed_release <<< "$current"
+        comparison="$(rpm_label_compare "$candidate_epoch" "$candidate_version" "$candidate_release" \
+            "$installed_epoch" "$installed_version" "$installed_release")"
         if [[ "$comparison" -gt 0 ]]; then
-            printf 'Update available: installed %s:%s-%s -> latest %s-%s\n' "$epoch" "$installed_ver" "$installed_rel" "$version" "$candidate_release"
+            printf 'Update available: installed %s:%s-%s -> latest %s-%s\n' \
+                "$installed_epoch" "$installed_version" "$installed_release" "$candidate_version" "$candidate_release"
         elif [[ "$comparison" -eq 0 ]]; then
-            printf 'Claude Desktop is up to date: %s-%s\n' "$version" "$candidate_release"
+            printf 'Claude Desktop is up to date: %s-%s\n' "$candidate_version" "$candidate_release"
         else
-            printf 'Installed RPM is newer than latest stable release: %s\n' "$current"
+            printf 'Installed RPM is newer than Anthropic stable: %s\n' "$current"
         fi
     fi
-    printf 'Download size for Fedora %s / %s: %s (%s bytes)\n' "$fedora" "$arch" "$asset_size_human" "$asset_size"
+    size="$(total_download_size)"
+    [[ "$size" =~ ^[0-9]+$ ]] || die "Invalid upstream download size."
+    size_human="$(numfmt --to=iec-i --suffix=B "$size")"
+    printf 'Combined upstream DEB download size (both architectures): %s (%s bytes)\n' "$size_human" "$size"
+    printf 'Target build: Fedora %s / %s\n' "$fedora" "$arch"
 }
+
+ensure_build_dependencies() {
+    local tool
+    step "Installing local RPM build dependencies"
+    timeout 1800s dnf --setopt=timeout=30 --setopt=retries=2 -y install \
+        binutils dnf-plugins-core findutils grep gzip make rpm-build tar xz zstd bzip2 sed
+    for tool in rpmbuild ar tar zstd find grep sed timeout; do
+        command -v "$tool" >/dev/null 2>&1 || die "Build dependency did not provide required command: $tool"
+    done
+    dnf repoquery --help >/dev/null 2>&1 || die "DNF repoquery is unavailable after installing dnf-plugins-core."
+}
+
+select_deb() {
+    local directory="$1"
+    local -a matches=()
+    mapfile -t matches < <(find "$directory" -maxdepth 1 -type f -name 'claude-desktop_*.deb' -print)
+    [[ "${#matches[@]}" -eq 1 && -s "${matches[0]}" ]] || die "Expected exactly one downloaded Claude Desktop DEB in $directory."
+    printf '%s\n' "${matches[0]}"
+}
+
+validate_built_rpm() {
+    local rpm_file="$1" fedora="$2" arch="$3" version="$4" expected actual
+    local name epoch rpm_version_value rpm_release rpm_arch expected_epoch expected_version expected_release
+    expected="$(rpm_evr_for_upstream "$version" "$fedora")"
+    actual="$(rpm -qp --qf '%{NAME} %{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\n' "$rpm_file")" \
+        || die "rpmbuild produced an invalid RPM."
+    read -r name epoch rpm_version_value rpm_release rpm_arch <<< "$actual"
+    read -r expected_epoch expected_version expected_release <<< "$expected"
+    [[ "$name" == "$PACKAGE_NAME" && "$epoch" == "$expected_epoch" \
+        && "$rpm_version_value" == "$expected_version" && "$rpm_release" == "$expected_release" \
+        && "$rpm_arch" == "$arch" ]] || die "Built RPM metadata does not match the selected upstream version and host platform."
+    bash "$LIBEXEC_DIR/validate-rpm.sh" "$rpm_file" "$arch"
+}
+
+build_and_install() {
+    local mode="$1" fedora="$2" arch="$3" version="$4" current expected
+    local installed_epoch installed_version installed_release comparison
+    local amd64_deb arm64_deb topdir rpm_file size size_human
+    local -a sources=() rpms=()
+    local candidate_epoch candidate_version candidate_release
+    [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
+    current="$(installed_label)"
+    if [[ -n "$current" ]]; then
+        read -r installed_epoch installed_version installed_release <<< "$current"
+        expected="$(rpm_evr_for_upstream "$version" "$fedora")"
+        read -r candidate_epoch candidate_version candidate_release <<< "$expected"
+        comparison="$(rpm_label_compare "$candidate_epoch" "$candidate_version" "$candidate_release" \
+            "$installed_epoch" "$installed_version" "$installed_release")"
+        if [[ "$comparison" -eq 0 ]]; then
+            log "Claude Desktop is already at $candidate_version-$candidate_release; nothing to do."
+            return 0
+        elif [[ "$comparison" -lt 0 ]]; then
+            log "Installed RPM $current is newer than Anthropic stable; refusing downgrade."
+            return 0
+        fi
+        log "A newer upstream package is available: $current -> $candidate_version-$candidate_release."
+    else
+        log "Claude Desktop is not installed; a fresh local build will be performed."
+    fi
+
+    ensure_build_dependencies
+    size="$(total_download_size)"
+    size_human="$(numfmt --to=iec-i --suffix=B "$size")"
+    log "Downloading both official architecture packages ($size_human total)."
+
+    mkdir -p "$TEMP_DIR/upstream/amd64" "$TEMP_DIR/upstream/arm64" "$TEMP_DIR/spec"
+    step "Downloading and verifying Anthropic's official DEB packages"
+    python3 "$LIBEXEC_DIR/fetch_deb.py" --architecture amd64 --version "$version" \
+        --output-dir "$TEMP_DIR/upstream/amd64"
+    python3 "$LIBEXEC_DIR/fetch_deb.py" --architecture arm64 --version "$version" \
+        --output-dir "$TEMP_DIR/upstream/arm64"
+    amd64_deb="$(select_deb "$TEMP_DIR/upstream/amd64")"
+    arm64_deb="$(select_deb "$TEMP_DIR/upstream/arm64")"
+
+    step "Generating the universal RPM SPEC from both verified DEBs"
+    python3 "$LIBEXEC_DIR/deb2rpm-universal.py" "$amd64_deb" "$arm64_deb" \
+        --metadata-amd64 "$TEMP_DIR/upstream/amd64/upstream.json" \
+        --metadata-arm64 "$TEMP_DIR/upstream/arm64/upstream.json" \
+        --packaging-release "$PACKAGING_RELEASE" --output-dir "$TEMP_DIR/spec"
+
+    topdir="$TEMP_DIR/rpmbuild"
+    mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
+    mapfile -t sources < <(find "$TEMP_DIR/spec" -maxdepth 1 -type f -name 'claude-desktop-*-data.tar*' -print)
+    [[ "${#sources[@]}" -eq 2 ]] || die "Universal SPEC generation did not produce exactly two architecture payloads."
+    install -m0644 "${sources[@]}" "$topdir/SOURCES/"
+    install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
+
+    step "Building the native Fedora RPM locally"
+    timeout 1800s rpmbuild -bb --define "_topdir $topdir" "$topdir/SPECS/claude-desktop.spec"
+    mapfile -t rpms < <(find "$topdir/RPMS" -type f -name '*.rpm' -print)
+    [[ "${#rpms[@]}" -eq 1 && -s "${rpms[0]}" ]] || die "Expected exactly one native RPM from rpmbuild."
+    rpm_file="${rpms[0]}"
+
+    step "Validating the locally built RPM and its Fedora dependencies"
+    validate_built_rpm "$rpm_file" "$fedora" "$arch" "$version"
+
+    step "Installing the locally built Claude Desktop RPM with DNF"
+    timeout 1800s dnf --setopt=timeout=30 --setopt=retries=2 -y install "$rpm_file"
+    log "Claude Desktop $version was built locally and installed successfully."
+}
+
 install_or_update() {
-    local mode="$1" fedora arch release version current asset asset_name api_digest asset_size asset_size_human candidate_release rpm_path checksums_path rpm_url checksums_url comparison epoch installed_ver installed_rel
+    local mode="$1" fedora arch version
     [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
     step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
     log "Detected Fedora $fedora / $arch."
-    step "Checking the latest stable Claude Desktop release"
-    release="$(latest_release)" || die "Unable to query the latest GitHub release."
-    version="$(jq -er '.tag_name | sub("^v"; "")' <<<"$release")" || die "GitHub response has no valid release tag."
-    validate_release_version "$version"
-    log "Latest stable release: $version"
-    step "Selecting the RPM package for this system"
-    asset="$(select_asset "$release" "$version" "$fedora" "$arch")" || die "No unique matching RPM asset."
-    asset_name="$(jq -er '.name' <<<"$asset")"
-    api_digest="$(jq -r '.digest // empty' <<<"$asset")"
-    candidate_release="$(asset_release "$asset_name" "$version" "$fedora" "$arch")" || die "Invalid RPM asset filename."
-    asset_size="$(jq -er '.size' <<<"$asset")" || die "Missing RPM asset size."
-    [[ "$asset_size" =~ ^[0-9]+$ ]] || die "GitHub returned an invalid asset size for $asset_name."
-    asset_size_human="$(numfmt --to=iec-i --suffix=B "$asset_size")"
-    current="$(installed_label)"
-    if [[ -n "$current" ]]; then
-        log "Installed RPM: $current"
-        read -r epoch installed_ver installed_rel <<<"$current"
-        comparison="$(rpm_label_compare 0 "$version" "$candidate_release" "$epoch" "$installed_ver" "$installed_rel")"
-        if [[ "$comparison" -eq 0 ]]; then
-            log "Claude Desktop is already at $version-$candidate_release; nothing to do."
-            return 0
-        elif [[ "$comparison" -lt 0 ]]; then
-            log "Installed RPM $current is newer than $version-$candidate_release; refusing downgrade."
-            return 0
-        fi
-        log "An update is available: $current -> $version-$candidate_release."
-    else
-        log "Claude Desktop is not installed; a fresh installation will be performed."
-    fi
     validate_cache_dir
-    TEMP_DIR="$(mktemp -d "$WORK_DIR/.download.XXXXXXXX")"
-    rpm_path="$TEMP_DIR/$asset_name"
-    checksums_path="$TEMP_DIR/SHA256SUMS"
-    rpm_url="${RELEASE_BASE}/v${version}/${asset_name}"
-    checksums_url="${RELEASE_BASE}/v${version}/SHA256SUMS"
-    step "Downloading the release checksums"
-    curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" "$checksums_url" -o "$checksums_path"
-    step "Downloading Claude Desktop $version"
-    log "Package size: $asset_size_human ($asset_size bytes)."
-    curl --fail --show-error --location --retry 3 --retry-delay 2 --progress-bar --connect-timeout "$CONNECT_TIMEOUT" --max-time "$MAX_TIME" "$rpm_url" -o "$rpm_path"
-    log "RPM download finished."
-    step "Verifying the downloaded RPM"
-    verify_checksums "$rpm_path" "$checksums_path" "$asset_name" "$api_digest"
-    validate_rpm "$rpm_path" "$version" "$candidate_release" "$fedora" "$arch"
-    log "Checksums and RPM metadata verified."
-    step "Installing Claude Desktop with DNF"
-    dnf -y install "$rpm_path"
-    rm -f -- "$rpm_path"
-    log "DNF transaction completed."
+    create_workspace "$WORK_DIR"
+    step "Checking Anthropic's latest stable package"
+    version="$(load_upstream_metadata)"
+    log "Latest stable Anthropic version: $version"
+    build_and_install "$mode" "$fedora" "$arch" "$version"
     step "Finished"
-    log "Claude Desktop $version installation/update completed successfully."
 }
+
 usage() {
     cat <<'EOF'
 Usage: claude-desktop-manager <command>
 Commands:
-  install   Install Claude Desktop if absent, or update it when older.
-  update    Update only when a newer stable release is available.
-  check     Display installed and latest stable versions.
+  install   Download, verify, build, and install Claude Desktop locally.
+  update    Build and install only when Anthropic publishes a newer version.
+  check     Verify signed upstream metadata and display the available version.
   help      Show this help.
+
+The manager builds a native Fedora RPM from Anthropic's official APT packages.
 EOF
 }
+
 with_operation_lock() {
     ensure_lock_file
     (
-        # Subshells do not inherit the EXIT trap, so set the cleanup here.
-        trap '[[ -z "$TEMP_DIR" || ! -d "$TEMP_DIR" ]] || rm -rf -- "$TEMP_DIR"' EXIT
+        trap cleanup EXIT
         exec 9<>"$LOCK_FILE"
         flock -n 9 || die "Another operation is already running."
         install_or_update "$1"
@@ -230,4 +315,7 @@ main() {
         *) usage >&2; die "Unknown command: $1" ;;
     esac
 }
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then main "$@"; fi
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

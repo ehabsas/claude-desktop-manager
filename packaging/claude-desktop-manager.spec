@@ -1,32 +1,42 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        5%{?dist}
-Summary:        Installer and updater for Claude Desktop
+Release:        6%{?dist}
+Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
-License:        MIT
+License:        GPL-3.0-only
 URL:            https://github.com/ehabsas/claude-desktop-manager
 BuildArch:      noarch
 
 BuildRequires:  systemd-rpm-macros
 
 Requires:       bash
+Requires:       ca-certificates
 Requires:       coreutils
-Requires:       curl
 Requires:       dnf
+Requires:       dpkg
+Requires:       findutils
+Requires:       gnupg2
 Requires:       jq
 Requires:       python3
 Requires:       python3-rpm
 Requires:       rpm
 Requires:       systemd
+Requires:       util-linux
 
 Source0:        claude-desktop-manager
 Source1:        claude-desktop-manager.service
 Source2:        claude-desktop-manager.timer
 Source3:        claude-desktop-manager.conf
+Source4:        README.md
+Source5:        LICENSE
+Source6:        fetch_deb.py
+Source7:        deb2rpm.py
+Source8:        deb2rpm-universal.py
+Source9:        validate-rpm.sh
 
 %description
-Installs Claude Desktop when absent and updates it from verified GitHub
-Release RPMs when a newer stable version is available.
+Downloads Claude Desktop from Anthropic's official signed APT repository,
+builds a native Fedora RPM locally, and installs it through DNF.
 
 %prep
 %autosetup -c -T
@@ -38,6 +48,12 @@ install -Dpm0755 %{SOURCE0} %{buildroot}%{_bindir}/claude-desktop-manager
 install -Dpm0644 %{SOURCE1} %{buildroot}%{_unitdir}/claude-desktop-manager.service
 install -Dpm0644 %{SOURCE2} %{buildroot}%{_unitdir}/claude-desktop-manager.timer
 install -Dpm0644 %{SOURCE3} %{buildroot}%{_tmpfilesdir}/claude-desktop-manager.conf
+install -Dpm0644 %{SOURCE4} %{buildroot}%{_docdir}/%{name}/README.md
+install -Dpm0644 %{SOURCE5} %{buildroot}%{_licensedir}/%{name}/LICENSE
+install -Dpm0644 %{SOURCE6} %{buildroot}%{_libexecdir}/%{name}/fetch_deb.py
+install -Dpm0644 %{SOURCE7} %{buildroot}%{_libexecdir}/%{name}/deb2rpm.py
+install -Dpm0644 %{SOURCE8} %{buildroot}%{_libexecdir}/%{name}/deb2rpm-universal.py
+install -Dpm0755 %{SOURCE9} %{buildroot}%{_libexecdir}/%{name}/validate-rpm.sh
 install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 
 %post
@@ -55,9 +71,22 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %{_unitdir}/claude-desktop-manager.service
 %{_unitdir}/claude-desktop-manager.timer
 %{_tmpfilesdir}/claude-desktop-manager.conf
+%doc %{_docdir}/%{name}/README.md
+%license %{_licensedir}/%{name}/LICENSE
+%dir %{_libexecdir}/%{name}
+%{_libexecdir}/%{name}/fetch_deb.py
+%{_libexecdir}/%{name}/deb2rpm.py
+%{_libexecdir}/%{name}/deb2rpm-universal.py
+%{_libexecdir}/%{name}/validate-rpm.sh
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-6
+- Move upstream DEB verification and local RPM build logic into the manager RPM.
+- Build and install Claude Desktop locally from Anthropic's signed APT repository.
+- License the manager and bundled build scripts under GPL-3.0-only.
+- Update documentation and regression tests for the local build workflow.
+
 * Sun Dec 27 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-5
 - Remove the temporary download directory after every operation.
 

@@ -3,3 +3,7 @@
 *.rpm
 *.src.rpm
 *.log
+
+__pycache__/
+*.py[cod]
+.pytest_cache/

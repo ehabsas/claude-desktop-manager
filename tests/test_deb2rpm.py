@@ -167,6 +167,38 @@ class DebianMetadataTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "exceeds the 1-member limit"):
                     validate_data_archive(source)
 
+    def test_pax_extended_header_size_is_limited_before_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w", format=tarfile.PAX_FORMAT) as archive:
+                member = tarfile.TarInfo("usr/share/readme")
+                member.pax_headers = {"comment": "x" * 512}
+                archive.addfile(member)
+
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_METADATA_SIZE", 128):
+                with self.assertRaisesRegex(RuntimeError, "extended header exceeds"):
+                    validate_data_archive(source)
+
+    def test_gnu_longname_header_size_is_limited_before_reading(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w", format=tarfile.GNU_FORMAT) as archive:
+                archive.addfile(tarfile.TarInfo("a" * 300))
+
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_METADATA_SIZE", 128):
+                with self.assertRaisesRegex(RuntimeError, "extended header exceeds"):
+                    validate_data_archive(source)
+
+    def test_archive_member_path_length_is_limited(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "payload.tar"
+            with tarfile.open(source, "w", format=tarfile.PAX_FORMAT) as archive:
+                archive.addfile(tarfile.TarInfo("usr/share/" + "a" * 40))
+
+            with patch("scripts.deb2rpm.MAX_ARCHIVE_PATH_SIZE", 32):
+                with self.assertRaisesRegex(RuntimeError, "member path exceeds"):
+                    validate_data_archive(source)
+
     def test_compressed_changelog_output_is_limited(self):
         with tempfile.TemporaryDirectory() as directory:
             source = Path(directory) / "payload.tar.gz"

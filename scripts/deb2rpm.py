@@ -22,6 +22,8 @@ ARCHIVE_SUFFIXES = (".tar.zst", ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.lzma", "
 MAX_DEB_FILE_SIZE = 1024 * 1024 * 1024
 MAX_ARCHIVE_OUTPUT_SIZE = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 100_000
+MAX_ARCHIVE_METADATA_SIZE = 64 * 1024
+MAX_ARCHIVE_PATH_SIZE = 4096
 ARCHIVE_PROCESSING_TIMEOUT_SECONDS = 300
 ARCHIVE_READ_CHUNK_SIZE = 1024 * 1024
 MAX_CHANGELOG_SIZE = 4 * 1024 * 1024
@@ -34,6 +36,25 @@ ARCHIVE_DECOMPRESSORS = {
     ".tar.bz2": ("bzip2", "-d", "-c"),
     ".tar.lzma": ("xz", "--format=lzma", "-d", "-c"),
 }
+
+
+class BoundedTarInfo(tarfile.TarInfo):
+    """Reject oversized extension headers before tarfile reads them into memory."""
+
+    def _check_metadata_size(self):
+        if self.size > MAX_ARCHIVE_METADATA_SIZE:
+            raise RuntimeError(
+                "DEB archive extended header exceeds the "
+                f"{MAX_ARCHIVE_METADATA_SIZE}-byte limit"
+            )
+
+    def _proc_pax(self, archive):
+        self._check_metadata_size()
+        return super()._proc_pax(archive)
+
+    def _proc_gnulong(self, archive):
+        self._check_metadata_size()
+        return super()._proc_gnulong(archive)
 
 
 class ArchiveMember(NamedTuple):
@@ -217,7 +238,13 @@ def safe_rpm_path(name):
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if any(c.isspace() for c in path) else path
 
 def validate_tar_member(member):
-    """Reject archive entries that can escape the RPM buildroot during extraction."""
+    """Reject unsafe paths and archive entries that can escape the RPM buildroot."""
+    linkname = member.linkname if member.issym() or member.islnk() else ""
+    for value in (member.name, linkname):
+        if len(value.encode("utf-8", errors="surrogateescape")) > MAX_ARCHIVE_PATH_SIZE:
+            raise RuntimeError(
+                f"DEB archive member path exceeds the {MAX_ARCHIVE_PATH_SIZE}-byte limit"
+            )
     safe_rpm_path(member.name)
     if member.issym():
         target = member.linkname
@@ -306,6 +333,7 @@ def validate_decompressed_archive(decompressed, deadline):
             "DEB data archive validation",
         ),
         mode="r|",
+        tarinfo=BoundedTarInfo,
     ) as archive:
         for member in archive:
             check_deadline(
@@ -402,6 +430,7 @@ def filter_data_archive(source, destination):
                     "DEB data archive filtering",
                 ),
                 mode="r|",
+                tarinfo=BoundedTarInfo,
             ) as archive:
                 with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
                     copy_members(archive, output)
@@ -671,6 +700,7 @@ def extract_changelog(data_archive):
                 "DEB changelog extraction",
             ),
             mode="r|",
+            tarinfo=BoundedTarInfo,
         ) as archive:
             for member in archive:
                 check_deadline(deadline, CHANGELOG_TIMEOUT_SECONDS, "DEB changelog extraction")

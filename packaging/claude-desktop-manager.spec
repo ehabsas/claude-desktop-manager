@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -81,6 +81,9 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-7
+- Keep progress and status messages out of captured version and metadata output.
+
 * Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-6
 - Move upstream DEB verification and local RPM build logic into the manager RPM.
 - Build and install Claude Desktop locally from Anthropic's signed APT repository.

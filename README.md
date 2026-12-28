@@ -1,28 +1,39 @@
 # Claude Desktop Manager
 
-A lightweight, architecture-independent Fedora RPM that installs and updates Claude Desktop from GitHub Releases published by ehabsas/claude-desktop.
+A Fedora RPM manager that downloads Claude Desktop directly from Anthropic's official stable APT repository, verifies the signed upstream metadata, builds a native Fedora RPM on the user's machine, and installs it through DNF.
+
+The manager is architecture-independent (noarch). The Claude Desktop application RPM is built locally for the machine's native architecture.
 
 ## Supported platforms
 
 - Fedora 44 and Fedora 45
-- The manager RPM is architecture-independent (**noarch**).
+- x86_64 and aarch64
+- The manager RPM is architecture-independent (noarch).
 
 ## Install
 
     sudo dnf copr enable ehabsas/claude-desktop-manager
     sudo dnf install claude-desktop-manager
 
-The manager does not silently enable background updates.
-
 ## Commands
 
+Build and install Claude Desktop:
+
     sudo claude-desktop-manager install
+
+Check the latest stable upstream version without building:
+
     claude-desktop-manager check
+
+Build and install an update only when Anthropic has published a newer version:
+
     sudo claude-desktop-manager update
+
+The manager installs the local RPM build dependencies on first use. It downloads both official DEB architectures to generate one architecture-aware SPEC, but builds and installs only the native RPM for the current Fedora host.
 
 ## Optional automatic updates
 
-Enable the daily timer explicitly:
+Automatic updates are disabled by default. To enable the daily timer explicitly:
 
     sudo systemctl enable --now claude-desktop-manager.timer
 
@@ -30,20 +41,58 @@ Disable it:
 
     sudo systemctl disable --now claude-desktop-manager.timer
 
-## Security
+The timer runs the same local build-and-update process as the update command.
 
-- Compares complete RPM Epoch-Version-Release labels before deciding whether an update is needed. Equal or newer installed builds are left unchanged; downgrades are never attempted.
-- Selects exactly one RPM matching Fedora and architecture, validates its filename before using it as a path, then verifies the RPM internal name, version, release, architecture, and Fedora target.
-- Requires both a unique matching SHA256SUMS entry and the GitHub Releases API asset digest. These checks detect corruption and mismatches, but because both values come from the same GitHub release/account they are not an independent authenticity guarantee against account compromise. GPG signing is not configured yet.
-- Downloads only inside the root-owned, non-group/world-writable cache directory and a private temporary subdirectory. The downloaded RPM is removed after DNF completes.
-- Requires the operation lock to be a regular root:root file with mode 0600. The read-only `check` command does not acquire the lock.
-- Installs through DNF; application files are never unpacked manually.
+## Upstream source and verification
 
-## Tests
+The manager does not use this project's GitHub Releases or any private packaging repository to obtain Claude Desktop. It downloads the application directly from Anthropic's official stable APT repository:
 
-Run the regression suite on Fedora 44 or 45:
+- APT repository: https://downloads.claude.ai/claude-desktop/apt/stable/
+- Signing key: https://downloads.claude.ai/claude-desktop/key.asc
+- Pinned primary signing-key fingerprint: 31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE
 
-    sudo dnf install bash coreutils jq python3-rpm util-linux
+Before trusting package metadata, the downloader:
+
+1. Checks the downloaded signing key against the pinned primary fingerprint.
+2. Verifies Anthropic's signed InRelease metadata, or the independently signed Release.gpg fallback.
+3. Checks the exact architecture-specific Packages index against the SHA-256 digest in the signed Release metadata.
+4. Selects the actual package Filename, Architecture, Version, and SHA256 fields from that index. It does not guess package URLs by renaming architecture strings.
+5. Downloads each DEB to a temporary file and promotes it only after its SHA-256 matches the signed index.
+
+The converter validates DEB control metadata and the complete data archive before RPM extraction. It rejects unsafe archive paths, escaping links, duplicate/conflicting paths, special device entries, and unresolved or ambiguous Fedora dependencies. The generated RPM is checked for its name, version, release, architecture, and Fedora target; its requirements are checked against the enabled Fedora repositories before DNF installs it.
+
+## Local build behavior
+
+All build scripts are shipped inside the manager RPM under /usr/libexec/claude-desktop-manager. No source checkout, GitHub token, or access to the separate packaging repository is needed on the user's machine.
+
+The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
+
+Build dependencies are installed through DNF when an install or update is requested. The build workspace is created below the root-owned manager cache with private permissions and removed after the operation.
+
+## Security notes
+
+- Installation and update require root; check is read-only and does not require root.
+- Install/update operations are serialized using a root-owned lock file with mode 0600.
+- The manager never downgrades an installed package.
+- The downloaded DEBs are authenticated using Anthropic's signed APT metadata and SHA-256 digests.
+- The manager validates the generated RPM and delegates installation to DNF. It does not unpack application files manually.
+- The application payload is proprietary software supplied by Anthropic. This project's GPL license applies to the manager and its build scripts only; it does not relicense Claude Desktop or grant redistribution rights to Anthropic's application.
+- This project is community-maintained and is not affiliated with or endorsed by Anthropic. Users remain subject to Anthropic's applicable terms when using Claude Desktop.
+
+## Tests and development
+
+On Fedora 44 or 45:
+
+    sudo dnf install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build ShellCheck systemd-rpm-macros util-linux zstd xz bzip2
+    python3 -m py_compile scripts/*.py tests/*.py
+    python3 -m unittest discover -s tests -v
     bash tests/test-manager.sh
+    shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh tests/test-manager.sh
 
-This repository packages only the manager. The application RPMs are built and published by https://github.com/ehabsas/claude-desktop.
+Build the manager RPM and SRPM using the packaging SPEC in packaging/claude-desktop-manager.spec.
+
+## License
+
+The manager, its packaging code, and the bundled build scripts are licensed under the GNU General Public License version 3 only. See LICENSE.
+
+The Claude Desktop application downloaded by the manager is separate proprietary software and is not covered by this repository's GPL license.

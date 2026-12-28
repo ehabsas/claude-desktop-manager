@@ -218,8 +218,8 @@ jobs:
                 "$api/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
               existing="$(jq -c --arg name "claude-desktop-manager" --arg expected "$expected" "
                 [.builds[]? |
-                  select(.source_package.name == \\$name) |
-                  select(((.source_package.version // \\"\\") | sub(\\"\\\\\\\\.fc[0-9]+$\\"; \\"\\")) == \\$expected)
+                  select(.source_package.name == \$name) |
+                  select(((.source_package.version // \"\") | sub(\"\\\\\\\\.fc[0-9]+$\"; \"\")) == \$expected)
                 ] | sort_by(.id) | last // empty
               " <<< "$builds")"
 
@@ -252,7 +252,7 @@ jobs:
                   echo "::error::COPR submission failed."
                   exit 1
                 fi
-                build_id="$(sed -nE "s/.*Created builds: ([0-9]+).*/\\\\1/p" "$submit_log" | tail -n1)"
+                build_id="$(sed -nE "s/.*Created builds: ([0-9]+).*/\\1/p" "$submit_log" | tail -n1)"
                 rm -f "$submit_log"
                 if [[ ! "$build_id" =~ ^[0-9]+$ ]]; then
                   echo "::error::Could not determine COPR build ID. Submission state is unresolved; refusing to retry."
@@ -294,7 +294,7 @@ jobs:
                 for chroot in $expected_chroots; do
                   item="$(jq -c --arg chroot "$chroot" "
                     (.build_chroots // [])[] |
-                    select((.chroot // .chrootname // \\"\\") == \\$chroot)
+                    select((.chroot // .chrootname // \"\") == \$chroot)
                   " <<< "$response" | tail -n1)"
                   if [[ -z "$item" ]]; then
                     all_expected=false
@@ -320,10 +320,10 @@ jobs:
                   for chroot in $expected_chroots; do
                     item="$(jq -c --arg chroot "$chroot" "
                       (.build_chroots // [])[] |
-                      select((.chroot // .chrootname // \\"\\") == \\$chroot)
+                      select((.chroot // .chrootname // \"\") == \$chroot)
                     " <<< "$response" | tail -n1)"
                     state="$(jq -r ".state // \"unknown\"" <<< "$item")"
-                    log_url="$(jq -r ".url_build_log // .url_backend_log // \\"\\" " <<< "$item")"
+                    log_url="$(jq -r ".url_build_log // .url_backend_log // \"\" " <<< "$item")"
                     echo "  $chroot: $state ${log_url}"
                   done
                   exit 1

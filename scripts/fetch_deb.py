@@ -88,16 +88,20 @@ def verify_signed_index(index_bytes, architecture):
     """Verify signed Anthropic APT metadata and the exact Packages index digest."""
     inrelease_url = BASE + "dists/stable/InRelease"
     key_bytes = download_bytes(KEY_URL)
-    inrelease_bytes = download_bytes(inrelease_url)
     metadata_bytes = None
     metadata_source = None
+    inrelease_bytes = None
+    inrelease_error = None
+    try:
+        inrelease_bytes = download_bytes(inrelease_url)
+    except OSError as exc:
+        inrelease_error = f"InRelease download failed: {exc}"
     with tempfile.TemporaryDirectory(prefix="claude-apt-trust-") as directory:
         directory = Path(directory)
         key_path = directory / "anthropic-key.asc"
         keyring_path = directory / "anthropic-keyring.gpg"
         inrelease_path = directory / "InRelease"
         key_path.write_bytes(key_bytes)
-        inrelease_path.write_bytes(inrelease_bytes)
 
         fingerprint = subprocess.run(
             ["gpg", "--batch", "--with-colons", "--show-keys", str(key_path)],
@@ -133,15 +137,22 @@ def verify_signed_index(index_bytes, architecture):
         if keyring_path.stat().st_size == 0:
             raise RuntimeError("Could not export the pinned Anthropic signing key")
 
-        verification = subprocess.run(
-            ["gpgv", "--keyring", str(keyring_path), str(inrelease_path)],
-            check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        if verification.returncode == 0:
-            metadata_bytes = inrelease_bytes
-            metadata_source = "InRelease"
-        else:
-            inrelease_error = verification.stderr.strip() or verification.stdout.strip() or "no GPG diagnostic"
+        if inrelease_bytes is not None:
+            inrelease_path.write_bytes(inrelease_bytes)
+            verification = subprocess.run(
+                ["gpgv", "--keyring", str(keyring_path), str(inrelease_path)],
+                check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            if verification.returncode == 0:
+                metadata_bytes = inrelease_bytes
+                metadata_source = "InRelease"
+            else:
+                inrelease_error = (
+                    verification.stderr.strip()
+                    or verification.stdout.strip()
+                    or "no GPG diagnostic"
+                )
+        if metadata_bytes is None:
             release_path = directory / "Release"
             signature_path = directory / "Release.gpg"
             try:
@@ -165,7 +176,7 @@ def verify_signed_index(index_bytes, architecture):
             except Exception as exc:
                 raise RuntimeError(
                     "Neither Anthropic InRelease nor detached Release.gpg metadata "
-                    f"could be verified. InRelease: {inrelease_error}; detached fallback: {exc}"
+                    f"could be verified. InRelease: {inrelease_error or 'not available'}; detached fallback: {exc}"
                 ) from exc
 
     if metadata_source == "InRelease":
@@ -177,7 +188,7 @@ def verify_signed_index(index_bytes, architecture):
         except IndexError as exc:
             raise RuntimeError("Malformed Anthropic InRelease document") from exc
     else:
-        print("[INFO] InRelease signature did not verify; using independently verified Release.gpg.", file=sys.stderr)
+        print("[INFO] InRelease was unavailable or failed verification; using independently verified Release.gpg.", file=sys.stderr)
         body = metadata_bytes.decode("utf-8")
 
     release_fields = {}

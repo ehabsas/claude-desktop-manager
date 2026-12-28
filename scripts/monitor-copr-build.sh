@@ -13,7 +13,12 @@ chmod 0600 /root/.config/copr
 readonly expected="${PACKAGE_VERSION}-${PACKAGE_RELEASE}"
 readonly api="https://copr.fedorainfracloud.org/api_3"
 readonly project="ehabsas/claude-desktop-manager"
-readonly expected_chroots=("fedora-44-x86_64" "fedora-45-x86_64")
+readonly expected_chroots=(
+  "fedora-44-x86_64"
+  "fedora-45-x86_64"
+  "fedora-44-aarch64"
+  "fedora-45-aarch64"
+)
 
 builds="$(curl --fail --silent --show-error \
   "$api/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
@@ -46,9 +51,11 @@ else
   [[ "${#srpms[@]}" -eq 1 ]]
 
   submit_log="$(mktemp)"
-  if ! copr-cli build --nowait \
-    --chroot "${expected_chroots[0]}" \
-    --chroot "${expected_chroots[1]}" \
+  build_args=()
+  for chroot in "${expected_chroots[@]}"; do
+    build_args+=(--chroot "$chroot")
+  done
+  if ! copr-cli build --nowait "${build_args[@]}" \
     "$project" "${srpms[0]}" 2>&1 | tee "$submit_log"; then
     rm -f "$submit_log"
     echo "::error::COPR submission failed."
@@ -123,6 +130,38 @@ for ((attempt = 1; attempt <= 600; attempt++)); do
   if [[ "$all_expected" == true && "$all_terminal" == true ]]; then
     if [[ "$all_succeeded" == true ]]; then
       echo "All requested COPR chroots succeeded."
+      download_root="$(mktemp -d)"
+      trap 'rm -rf "$download_root"' EXIT
+      for chroot in "${expected_chroots[@]}"; do
+        fedora_version="${chroot#fedora-}"
+        fedora_version="${fedora_version%%-*}"
+        destination="$download_root/$chroot"
+        install -d "$destination"
+        echo "Verifying published RPM for $chroot."
+        if ! copr-cli download-build "$build_id" --chroot "$chroot" --rpms --dest "$destination"; then
+          echo "::error::Could not download COPR RPM results for $chroot."
+          exit 1
+        fi
+        mapfile -t published_rpms < <(
+          find "$destination" -type f -name 'claude-desktop-manager-*.rpm'
+        )
+        if [[ "${#published_rpms[@]}" -ne 1 ]]; then
+          echo "::error::Expected exactly one downloadable claude-desktop-manager RPM for $chroot; found ${#published_rpms[@]}."
+          exit 1
+        fi
+        if ! metadata="$(rpm -qp --qf '%{NAME}|%{VERSION}|%{RELEASE}|%{ARCH}' "${published_rpms[0]}")"; then
+          echo "::error::RPM metadata query failed for the downloaded $chroot artifact."
+          exit 1
+        fi
+        expected_release="${PACKAGE_RELEASE}.fc${fedora_version}"
+        expected_metadata="claude-desktop-manager|${PACKAGE_VERSION}|${expected_release}|noarch"
+        if [[ "$metadata" != "$expected_metadata" ]]; then
+          echo "::error::Unexpected RPM metadata for $chroot: $metadata (expected $expected_metadata)."
+          exit 1
+        fi
+        echo "Verified downloadable RPM: $chroot ($metadata)"
+      done
+      echo "All four COPR chroots built and published the expected downloadable RPM."
       exit 0
     fi
 

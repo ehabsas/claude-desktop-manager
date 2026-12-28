@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import unicodedata
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
@@ -43,18 +44,22 @@ def control_fields(text):
     return fields
 
 
-def safe_rpm_path(name):
+def safe_rpm_path(name, *, allow_unrepresentable=False):
     name = name.removeprefix("./").rstrip("/")
     if not name or name == ".":
         return None
     if name.startswith("/") or any(part in ("", ".", "..") for part in name.split("/")):
         raise RuntimeError(f"Unsafe path in DEB data archive: {name}")
+    if not allow_unrepresentable and (
+        "%" in name or any(unicodedata.category(char) == "Cc" for char in name)
+    ):
+        raise RuntimeError("filename contains an RPM macro marker or control character")
     path = "/" + name
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if any(c.isspace() for c in path) else path
 
 def validate_tar_member(member):
     """Reject archive entries that can escape the RPM buildroot during extraction."""
-    safe_rpm_path(member.name)
+    safe_rpm_path(member.name, allow_unrepresentable=True)
     if member.issym():
         target = member.linkname
         if not target or target.startswith("/"):
@@ -161,7 +166,14 @@ def rpm_file_entries(archive_listing, package_name):
     entries = []
     for name in archive_listing:
         is_dir = name.endswith("/")
-        path = safe_rpm_path(name)
+        try:
+            path = safe_rpm_path(name)
+        except RuntimeError as exc:
+            print(
+                f"[WARNING] Skipping unrepresentable DEB archive filename {name!r}: {exc}",
+                file=sys.stderr,
+            )
+            continue
         if not path:
             continue
         normalized_name = name.removeprefix("./").rstrip("/")

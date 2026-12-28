@@ -3,6 +3,7 @@
 import hashlib
 import io
 import tempfile
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 import unittest
@@ -123,6 +124,26 @@ class SignedAptIndexTests(unittest.TestCase):
         self.configure_gpg(run, verification_results=[(1, "BAD signature"), (0, "")])
         self.assertEqual(fetch_deb.verify_signed_index(index, "amd64"), "Release.gpg")
         self.assertEqual(run.call_count, 5)
+
+    @patch("scripts.fetch_deb.subprocess.run")
+    @patch("scripts.fetch_deb.download_bytes")
+    def test_uses_detached_release_signature_when_inrelease_cannot_be_downloaded(self, download, run):
+        index = b"Package: claude-desktop\\n"
+        digest = hashlib.sha256(index).hexdigest()
+        release = (
+            "Origin: Anthropic\\n"
+            "SHA256:\\n"
+            f" {digest} 123 main/binary-amd64/Packages\\n"
+        ).encode()
+        download.side_effect = [
+            b"public key",
+            urllib.error.URLError("InRelease returned 404"),
+            release,
+            b"detached signature",
+        ]
+        self.configure_gpg(run)
+        self.assertEqual(fetch_deb.verify_signed_index(index, "amd64"), "Release.gpg")
+        self.assertEqual(run.call_count, 4)
 
     @patch("scripts.fetch_deb.subprocess.run")
     @patch("scripts.fetch_deb.download_bytes")

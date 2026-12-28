@@ -134,6 +134,25 @@ class DebianMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unsupported special file"):
             validate_tar_member(member)
 
+    def test_rpm_file_list_skips_percent_and_control_character_names(self):
+        names = [
+            "./usr/lib/claude-desktop/good-file",
+            "./usr/lib/claude-desktop/bad%{expand:macro}",
+            "./usr/lib/claude-desktop/bad\\x1b[31mname",
+            "./usr/lib/claude-desktop/bad\\x7fname",
+        ]
+        with patch("scripts.deb2rpm.sys.stderr", new_callable=io.StringIO) as stderr:
+            entries = rpm_file_entries(names, "claude-desktop")
+        self.assertIn("/usr/lib/claude-desktop/good-file", entries)
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(stderr.getvalue().count("[WARNING] Skipping"), 3)
+
+    def test_archive_validation_allows_unrepresentable_names_to_be_skipped_later(self):
+        percent_name = tarfile.TarInfo("usr/share/claude-desktop/100%ready")
+        control_name = tarfile.TarInfo("usr/share/claude-desktop/bad\\x1bname")
+        validate_tar_member(percent_name)
+        validate_tar_member(control_name)
+
     def test_rpm_file_list_does_not_claim_shared_parent_directories(self):
         entries = rpm_file_entries(
             [

@@ -27,7 +27,7 @@ permissions:
 
 concurrency:
   group: claude-desktop-manager-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -123,6 +123,41 @@ jobs:
               ! rpm -q claude-desktop
             '
 
+  integration-build-aarch64:
+    name: Build and install Claude Desktop locally (Fedora 45 aarch64)
+    needs: build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: claude-desktop-manager-rpm
+          path: dist
+      - name: Exercise the complete local build and install path
+        run: |
+          set -euo pipefail
+          mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
+          test "${#manager_rpms[@]}" -eq 1
+          docker run --platform linux/arm64 --rm \
+            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            fedora:45 bash -euo pipefail -c '
+              mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
+              test "${#manager_rpms[@]}" -eq 1
+              dnf -y install "${manager_rpms[0]}"
+              install -d -m0755 /run/lock /var/cache/claude-desktop-manager
+              if [[ ! -e /run/lock/claude-desktop-manager.lock ]]; then
+                install -m0600 /dev/null /run/lock/claude-desktop-manager.lock
+              fi
+              chmod 0600 /run/lock/claude-desktop-manager.lock
+              claude-desktop-manager install
+              installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
+              echo "Installed application package: $installed"
+              [[ "$installed" == claude-desktop\ *\ aarch64 ]]
+              rpm -V claude-desktop
+              dnf -y remove claude-desktop
+              ! rpm -q claude-desktop
+            '
+
   decide-copr-publish:
     name: Decide whether COPR publishing is requested
     needs: build
@@ -181,7 +216,7 @@ jobs:
 
   publish-copr:
     name: Submit to COPR and monitor every chroot
-    needs: [build, integration-build, decide-copr-publish]
+    needs: [build, integration-build, integration-build-aarch64, decide-copr-publish]
     if: ${{ needs.decide-copr-publish.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 360

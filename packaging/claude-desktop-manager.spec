@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -81,6 +81,13 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-9
+- Publish and verify Fedora 44/45 builds for x86_64 and aarch64.
+- Exercise the local application build and installation on native ARM64.
+- Skip archive filenames that cannot be represented safely in RPM file lists.
+- Fall back to detached APT Release signatures when InRelease is unavailable.
+- Report RPM metadata query failures separately from unresolved dependencies.
+
 * Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-8
 - Download and build only the native host architecture package.
 - Avoid cross-Fedora and cross-architecture dependency resolution during local installs.

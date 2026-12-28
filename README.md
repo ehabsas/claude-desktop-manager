@@ -91,6 +91,18 @@ On Fedora 44 or 45:
 
 Build the manager RPM and SRPM using the packaging SPEC in packaging/claude-desktop-manager.spec.
 
+## Release workflow
+
+The GitHub Actions release workflow validates the manager before publishing it:
+
+1. Builds the manager RPM and SRPM in Fedora 45 and runs the unit, shell, and packaging checks.
+2. Installs the freshly built manager RPM in a clean Fedora 45 x86_64 environment.
+3. Runs the manager's real `install` command, which downloads and verifies Anthropic's signed package metadata, builds the native Claude Desktop RPM, installs it with DNF, verifies that the package is installed, and removes it after the test.
+4. Only after the end-to-end install test succeeds, submits the manager SRPM to COPR when publishing is requested.
+5. Monitors both `fedora-44-x86_64` and `fedora-45-x86_64` COPR chroots until each reaches a terminal state. The workflow fails if either chroot fails or COPR status cannot be established.
+
+The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a new SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
+
 ## License
 
 The manager, its packaging code, and the bundled build scripts are licensed under the GNU General Public License version 3 only. See LICENSE.

@@ -189,7 +189,7 @@ def verify_signed_index(index_bytes, architecture):
         except IndexError as exc:
             raise RuntimeError("Malformed Anthropic InRelease document") from exc
     else:
-        print("[INFO] InRelease signature did not verify; using independently verified Release.gpg.", file=sys.stderr)
+        print("[INFO] InRelease unavailable or unverifiable; using independently verified Release.gpg.", file=sys.stderr)
         body = metadata_bytes.decode("utf-8")
 
     release_fields = {}

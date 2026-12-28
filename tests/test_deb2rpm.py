@@ -143,8 +143,8 @@ class DebianMetadataTests(unittest.TestCase):
             unsafe_names = [
                 "usr/share/%{danger}",
                 "usr/share/%(touch /tmp/rpm-path-pwned)",
-                "usr/share/bad\\nname",
-                "usr/share/bad\\tname",
+                "usr/share/bad\nname",
+                "usr/share/bad\tname",
             ]
             with tarfile.open(source, "w") as archive:
                 for name in unsafe_names:
@@ -187,11 +187,11 @@ class DebianMetadataTests(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(b"x"))
             listing = filter_data_archive(source, destination)
             spec = Path(directory) / "filtered.spec"
-            files = "\\n".join(rpm_file_entries(listing, "claude-desktop"))
+            files = "\n".join(rpm_file_entries(listing, "claude-desktop"))
             spec.write_text(
-                "Name: filtered-test\\nVersion: 1\\nRelease: 1\\nSummary: test\\n"
-                "License: MIT\\n%description\\nTest\\n%prep\\n%build\\n"
-                "%install\\nmkdir -p %{buildroot}\\n%files\\n" + files + "\\n",
+                "Name: filtered-test\nVersion: 1\nRelease: 1\nSummary: test\n"
+                "License: MIT\n%description\nTest\n%prep\n%build\n"
+                "%install\nmkdir -p %{buildroot}\n%files\n" + files + "\n",
                 encoding="utf-8",
             )
             result = subprocess.run(

@@ -21,6 +21,7 @@ SPEC.loader.exec_module(VERIFIER)
 
 REPO_NS = "http://linux.duke.edu/metadata/repo"
 COMMON_NS = "http://linux.duke.edu/metadata/common"
+RPM_MAGIC = b"\xed\xab\xee\xdb"
 
 
 def make_repository_documents(version="1.0.0", release="9.fc44", arch="noarch"):
@@ -45,21 +46,36 @@ class PrimaryMetadataCompressionTests(unittest.TestCase):
         self.xml = b"<?xml version='1.0'?><metadata/>"
 
     def test_gzip_metadata(self):
-        self.assertEqual(VERIFIER.decompress_metadata(gzip.compress(self.xml), "https://repo/primary.xml.gz"), self.xml)
+        self.assertEqual(
+            VERIFIER.decompress_metadata(gzip.compress(self.xml), "https://repo/primary.xml.gz"),
+            self.xml,
+        )
 
     def test_xz_metadata(self):
-        self.assertEqual(VERIFIER.decompress_metadata(lzma.compress(self.xml), "https://repo/primary.xml.xz"), self.xml)
+        self.assertEqual(
+            VERIFIER.decompress_metadata(lzma.compress(self.xml), "https://repo/primary.xml.xz"),
+            self.xml,
+        )
 
     def test_bzip2_metadata(self):
-        self.assertEqual(VERIFIER.decompress_metadata(bz2.compress(self.xml), "https://repo/primary.xml.bz2"), self.xml)
+        self.assertEqual(
+            VERIFIER.decompress_metadata(bz2.compress(self.xml), "https://repo/primary.xml.bz2"),
+            self.xml,
+        )
 
     def test_uncompressed_xml_metadata(self):
-        self.assertEqual(VERIFIER.decompress_metadata(self.xml, "https://repo/primary.xml"), self.xml)
+        self.assertEqual(
+            VERIFIER.decompress_metadata(self.xml, "https://repo/primary.xml"),
+            self.xml,
+        )
 
     @patch("subprocess.run")
     def test_zstd_metadata(self, run):
         run.return_value.stdout = self.xml
-        self.assertEqual(VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zst"), self.xml)
+        self.assertEqual(
+            VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zst"),
+            self.xml,
+        )
         run.assert_called_once()
 
     @patch("subprocess.run")
@@ -67,159 +83,298 @@ class PrimaryMetadataCompressionTests(unittest.TestCase):
     def test_zchunk_metadata(self, temporary_file, run):
         temporary_file.return_value.__enter__.return_value.name = "/tmp/primary.xml.zck"
         run.return_value.stdout = self.xml
-        self.assertEqual(VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zck"), self.xml)
+        self.assertEqual(
+            VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zck"),
+            self.xml,
+        )
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0][:2], ["unzck", "-c"])
 
     def test_unknown_compression_fails_clearly(self):
-        with self.assertRaisesRegex(RuntimeError, "Unsupported primary metadata compression"):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
             VERIFIER.decompress_metadata(b"data", "https://repo/primary.xml.unknown")
 
 
 class RepositoryIntegrityTests(unittest.TestCase):
     def test_checksum_and_size_are_verified(self):
         repomd, primary = make_repository_documents()
-        VERIFIER.verify_metadata_checksum(ET.fromstring(repomd), primary, "https://repo/primary.xml")
+        VERIFIER.verify_metadata_checksum(
+            ET.fromstring(repomd), primary, "https://repo/primary.xml"
+        )
 
     def test_checksum_mismatch_fails(self):
         repomd, primary = make_repository_documents()
-        with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
-            VERIFIER.verify_metadata_checksum(ET.fromstring(repomd), primary + b"!", "https://repo/primary.xml")
+        with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "checksum mismatch"):
+            VERIFIER.verify_metadata_checksum(
+                ET.fromstring(repomd), primary + b"!", "https://repo/primary.xml"
+            )
 
     def test_size_mismatch_fails(self):
         repomd, primary = make_repository_documents()
         root = ET.fromstring(repomd)
         root.find(f"{{{REPO_NS}}}data/{{{REPO_NS}}}size").text = str(len(primary) + 1)
-        with self.assertRaisesRegex(RuntimeError, "size mismatch"):
+        with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "size mismatch"):
             VERIFIER.verify_metadata_checksum(root, primary, "https://repo/primary.xml")
 
     def test_missing_checksum_fails(self):
-        root = ET.fromstring(f'<repomd xmlns="{REPO_NS}"><data type="primary"><location href="p.xml"/></data></repomd>')
-        with self.assertRaisesRegex(RuntimeError, "checksum is missing"):
+        root = ET.fromstring(
+            f'<repomd xmlns="{REPO_NS}"><data type="primary"><location href="p.xml"/></data></repomd>'
+        )
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
             VERIFIER.verify_metadata_checksum(root, b"data", "https://repo/p.xml")
 
     def test_unsupported_checksum_fails(self):
         root = ET.fromstring(
-            f'<repomd xmlns="{REPO_NS}"><data type="primary"><checksum type="madeup">abc</checksum></data></repomd>'
+            f'<repomd xmlns="{REPO_NS}"><data type="primary">'
+            '<checksum type="madeup">abc</checksum></data></repomd>'
         )
-        with self.assertRaisesRegex(RuntimeError, "Unsupported primary metadata checksum"):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
             VERIFIER.verify_metadata_checksum(root, b"data", "https://repo/p.xml")
 
-    def test_external_repository_url_is_rejected(self):
-        with self.assertRaisesRegex(RuntimeError, "unsafe external URL"):
-            VERIFIER.repository_url("https://repo.example/results/", "https://evil.example/package.rpm")
+
+class RepositoryUrlValidationTests(unittest.TestCase):
+    BASE = "https://repo.example/results/ehabsas/project/fedora-44-x86_64/"
+
+    def test_legitimate_relative_paths(self):
+        self.assertEqual(
+            VERIFIER.repository_url(self.BASE, "repodata/primary.xml"),
+            self.BASE + "repodata/primary.xml",
+        )
+        self.assertEqual(
+            VERIFIER.repository_url(self.BASE, "Packages/c/manager.rpm"),
+            self.BASE + "Packages/c/manager.rpm",
+        )
+
+    def test_rejects_parent_traversal(self):
+        for href in ("../other/file.rpm", "../../project/file.rpm", "%2e%2e/other/file.rpm"):
+            with self.subTest(href=href), self.assertRaises(VERIFIER.RepositoryVerificationError):
+                VERIFIER.repository_url(self.BASE, href)
+
+    def test_rejects_encoded_traversal_and_separators(self):
+        for href in ("%252e%252e/other/file.rpm", "%2e%2e%2fother/file.rpm"):
+            with self.subTest(href=href), self.assertRaises(VERIFIER.RepositoryVerificationError):
+                VERIFIER.repository_url(self.BASE, href)
+
+    def test_rejects_absolute_same_host_path(self):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
+            VERIFIER.repository_url(self.BASE, "https://repo.example/other-project/file.rpm")
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
+            VERIFIER.repository_url(self.BASE, "/results/other-project/file.rpm")
+
+    def test_rejects_similar_repository_prefix(self):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
+            VERIFIER.repository_url(
+                self.BASE,
+                "https://repo.example/results/ehabsas/project/fedora-44-x86_64-evil/file.rpm",
+            )
+
+    def test_rejects_wrong_origin_port_and_userinfo(self):
+        for href in (
+            "https://evil.example/file.rpm",
+            "https://repo.example:444/file.rpm",
+            "//repo.example:444/file.rpm",
+            "https://user@repo.example/file.rpm",
+        ):
+            with self.subTest(href=href), self.assertRaises(VERIFIER.RepositoryVerificationError):
+                VERIFIER.repository_url(self.BASE, href)
+
+    def test_rejects_query_fragment_and_backslash(self):
+        for href in ("file.rpm?download=1", "file.rpm#fragment", "folder\\file.rpm"):
+            with self.subTest(href=href), self.assertRaises(VERIFIER.RepositoryVerificationError):
+                VERIFIER.repository_url(self.BASE, href)
 
 
 class RepositoryPackageVerificationTests(unittest.TestCase):
     def run_repository(self, *, version="1.0.0", release="9.fc44", arch="noarch"):
         repomd, primary = make_repository_documents(version, release, arch)
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None):
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None):
             if url.endswith("repomd.xml"):
                 return repomd
             if "primary.xml" in url:
                 return primary
             if url.endswith(".rpm"):
-                return b"R"[:read_limit] if read_limit is not None else b"R"
+                return RPM_MAGIC[:read_limit] if read_limit is not None else RPM_MAGIC
             raise AssertionError(f"Unexpected URL: {url}")
 
         with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
             VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9")
 
-    def test_exact_package_and_get_download_are_verified(self):
+    def test_exact_package_and_four_byte_range_are_verified(self):
         repomd, primary = make_repository_documents()
         seen = []
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None):
-            seen.append((url, method, headers, read_limit))
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None):
+            seen.append((url, method, headers, read_limit, deadline))
             if url.endswith("repomd.xml"):
                 return repomd
             if "primary.xml" in url:
                 return primary
-            return b"R"
+            return RPM_MAGIC
 
         with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
-            VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9")
+            VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9", deadline=123)
         self.assertEqual(seen[-1][1], "GET")
-        self.assertEqual(seen[-1][2]["Range"], "bytes=0-0")
-        self.assertEqual(seen[-1][3], 1)
+        self.assertEqual(seen[-1][2]["Range"], "bytes=0-3")
+        self.assertEqual(seen[-1][3], 4)
+        self.assertEqual(seen[-1][4], 123)
 
-    def test_wrong_version_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "found 0"):
+    def test_wrong_version_fails_as_permanent_identity_error(self):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
             self.run_repository(version="2.0.0")
 
-    def test_wrong_release_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "found 0"):
+    def test_wrong_release_fails_as_permanent_identity_error(self):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
             self.run_repository(release="8.fc44")
 
-    def test_wrong_architecture_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "found 0"):
+    def test_wrong_architecture_fails_as_permanent_identity_error(self):
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
             self.run_repository(arch="x86_64")
 
     def test_duplicate_package_fails(self):
         repomd, primary = make_repository_documents()
         package = primary.split(b"<package", 1)[1].split(b"</package>", 1)[0]
-        duplicated = primary.replace(b"</metadata>", b"<package" + package + b"</package></metadata>")
-        repomd = repomd.replace(hashlib.sha256(primary).hexdigest().encode(), hashlib.sha256(duplicated).hexdigest().encode())
-        repomd = repomd.replace(f"<size>{len(primary)}</size>".encode(), f"<size>{len(duplicated)}</size>".encode())
+        duplicated = primary.replace(
+            b"</metadata>", b"<package" + package + b"</package></metadata>"
+        )
+        repomd = repomd.replace(
+            hashlib.sha256(primary).hexdigest().encode(),
+            hashlib.sha256(duplicated).hexdigest().encode(),
+        )
+        repomd = repomd.replace(
+            f"<size>{len(primary)}</size>".encode(),
+            f"<size>{len(duplicated)}</size>".encode(),
+        )
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None):
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None):
             if url.endswith("repomd.xml"):
                 return repomd
             return duplicated
 
         with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
-            with self.assertRaisesRegex(RuntimeError, "found 2"):
+            with self.assertRaises(VERIFIER.RepositoryVerificationError):
                 VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9")
 
-    def test_empty_rpm_response_fails(self):
-        with patch.object(VERIFIER, "fetch", return_value=b""):
-            with self.assertRaisesRegex(RuntimeError, "empty response"):
+    def test_missing_package_is_retryable(self):
+        empty_primary = f'<metadata xmlns="{COMMON_NS}"/>'.encode()
+        digest = hashlib.sha256(empty_primary).hexdigest()
+        repomd = (
+            f'<repomd xmlns="{REPO_NS}"><data type="primary">'
+            f'<checksum type="sha256">{digest}</checksum><size>{len(empty_primary)}</size>'
+            '<location href="repodata/primary.xml"/></data></repomd>'
+        ).encode()
+
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None):
+            return repomd if url.endswith("repomd.xml") else empty_primary
+
+        with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
+            with self.assertRaises(VERIFIER.RepositoryNotReady):
+                VERIFIER.verify_repository("44", "x86_64", "1.0.0", "9")
+
+    def test_valid_rpm_magic_passes(self):
+        with patch.object(VERIFIER, "fetch", return_value=RPM_MAGIC) as fetch:
+            VERIFIER.check_rpm_download("https://repo/package.rpm")
+        self.assertEqual(fetch.call_args.kwargs["read_limit"], 4)
+        self.assertEqual(fetch.call_args.kwargs["headers"]["Range"], "bytes=0-3")
+
+    def test_html_response_is_rejected(self):
+        with patch.object(VERIFIER, "fetch", return_value=b"<htm"):
+            with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "invalid lead magic"):
                 VERIFIER.check_rpm_download("https://repo/package.rpm")
+
+    def test_short_and_empty_responses_are_rejected(self):
+        for content in (b"", b"\xed\xab"):
+            with self.subTest(content=content), patch.object(VERIFIER, "fetch", return_value=content):
+                with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "fewer than four"):
+                    VERIFIER.check_rpm_download("https://repo/package.rpm")
 
 
 class FetchBehaviorTests(unittest.TestCase):
     @patch("urllib.request.urlopen")
-    def test_fetch_uses_get_range_and_standard_redirect_handler(self, urlopen):
+    def test_fetch_uses_get_range_and_deadline_timeout(self, urlopen):
         response = MagicMock()
-        response.__enter__.return_value.read.return_value = b"R"
+        response.__enter__.return_value.read.side_effect = [RPM_MAGIC, b""]
         urlopen.return_value = response
-        result = VERIFIER.fetch(
-            "https://repo.example/package.rpm",
-            headers={"Range": "bytes=0-0"},
-            read_limit=1,
-        )
-        self.assertEqual(result, b"R")
+        with patch.object(VERIFIER.time, "monotonic", return_value=100):
+            result = VERIFIER.fetch(
+                "https://repo.example/package.rpm",
+                headers={"Range": "bytes=0-3"},
+                read_limit=4,
+                deadline=103,
+            )
+        self.assertEqual(result, RPM_MAGIC)
         request = urlopen.call_args.args[0]
         self.assertEqual(request.get_method(), "GET")
-        self.assertEqual(request.get_header("Range"), "bytes=0-0")
+        self.assertEqual(request.get_header("Range"), "bytes=0-3")
+        self.assertEqual(urlopen.call_args.kwargs["timeout"], 3)
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_refuses_to_start_after_deadline(self, urlopen):
+        with patch.object(VERIFIER.time, "monotonic", return_value=200):
+            with self.assertRaises(TimeoutError):
+                VERIFIER.fetch("https://repo.example/file", deadline=199)
+        urlopen.assert_not_called()
 
 
 class RepositoryPropagationTests(unittest.TestCase):
     def test_missing_metadata_retries_then_succeeds(self):
         calls = []
 
-        def verify(fedora, architecture, version, release):
-            calls.append((fedora, architecture))
+        def verify(fedora, architecture, version, release, deadline=None):
+            calls.append((fedora, architecture, deadline))
             if len(calls) <= 2:
                 raise urllib.error.HTTPError("https://repo", 404, "not ready", {}, None)
 
-        with patch.object(VERIFIER, "verify_repository", side_effect=verify), patch.object(VERIFIER.time, "sleep"):
+        with patch.object(VERIFIER, "verify_repository", side_effect=verify), patch.object(
+            VERIFIER.time, "sleep"
+        ):
             VERIFIER.verify_all("1.0.0", "9", timeout=30, interval=1)
         self.assertEqual(len(calls), 6)
+        self.assertTrue(all(call[2] is not None for call in calls))
 
-    def test_non_retryable_http_error_fails_immediately(self):
+    def test_http_error_response_is_closed_and_permanent_http_fails(self):
         error = urllib.error.HTTPError("https://repo", 403, "forbidden", {}, None)
         with patch.object(VERIFIER, "verify_repository", side_effect=error):
-            with self.assertRaisesRegex(RuntimeError, "non-retryable"):
+            with self.assertRaises(VERIFIER.RepositoryVerificationError):
                 VERIFIER.verify_all("1.0.0", "9", timeout=30, interval=1)
+        self.assertTrue(error.fp is None)
 
-    def test_timeout_reports_unavailable_repositories(self):
-        with patch.object(VERIFIER, "verify_repository", side_effect=RuntimeError("metadata missing")), patch.object(
-            VERIFIER.time, "monotonic", side_effect=[0, 0, 2]
+    def test_integrity_failure_fails_immediately_without_sleep(self):
+        error = VERIFIER.RepositoryVerificationError("checksum mismatch")
+        with patch.object(VERIFIER, "verify_repository", side_effect=error), patch.object(
+            VERIFIER.time, "sleep"
+        ) as sleep:
+            with self.assertRaisesRegex(VERIFIER.RepositoryVerificationError, "checksum mismatch"):
+                VERIFIER.verify_all("1.0.0", "9", timeout=30, interval=1)
+        sleep.assert_not_called()
+
+    def test_transient_failure_retries_then_succeeds(self):
+        calls = []
+
+        def verify(fedora, architecture, version, release, deadline=None):
+            calls.append((fedora, architecture))
+            if len(calls) == 1:
+                raise VERIFIER.RepositoryNotReady("metadata not propagated")
+
+        with patch.object(VERIFIER, "verify_repository", side_effect=verify), patch.object(
+            VERIFIER.time, "sleep"
+        ):
+            VERIFIER.verify_all("1.0.0", "9", timeout=30, interval=1)
+        self.assertEqual(len(calls), 5)
+
+    def test_timeout_is_shared_with_each_repository(self):
+        deadlines = []
+
+        def verify(fedora, architecture, version, release, deadline=None):
+            deadlines.append(deadline)
+            raise VERIFIER.RepositoryNotReady("not ready")
+
+        with patch.object(VERIFIER, "verify_repository", side_effect=verify), patch.object(
+            VERIFIER.time, "monotonic", side_effect=[10, 10, 12, 12]
         ), patch.object(VERIFIER.time, "sleep"):
-            with self.assertRaisesRegex(RuntimeError, "Timed out"):
+            with self.assertRaises(TimeoutError):
                 VERIFIER.verify_all("1.0.0", "9", timeout=1, interval=1)
+        self.assertEqual(deadlines, [11])
 
 
 if __name__ == "__main__":

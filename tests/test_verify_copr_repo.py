@@ -3,12 +3,21 @@
 
 import bz2
 import gzip
+import importlib.util
 import lzma
 import shutil
 import subprocess
 import unittest
 
-from scripts.verify_copr_repo import decompress_metadata
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "scripts" / "verify-copr-repo.py"
+SPEC = importlib.util.spec_from_file_location("verify_copr_repo", SCRIPT_PATH)
+if SPEC is None or SPEC.loader is None:
+    raise ImportError(f"Could not load COPR verifier from {SCRIPT_PATH}")
+VERIFIER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(VERIFIER)
+decompress_metadata = VERIFIER.decompress_metadata
 
 
 class PrimaryMetadataCompressionTests(unittest.TestCase):

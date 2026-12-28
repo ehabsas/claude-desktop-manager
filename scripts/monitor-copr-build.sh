@@ -5,7 +5,7 @@ set -euo pipefail
 : "${PACKAGE_VERSION:?PACKAGE_VERSION is required}"
 : "${PACKAGE_RELEASE:?PACKAGE_RELEASE is required}"
 
-dnf -y install copr-cli curl jq python3
+dnf -y install copr-cli curl jq python3 zstd
 install -d -m0700 /root/.config
 printf '%s\n' "$COPR_CONFIG" > /root/.config/copr
 chmod 0600 /root/.config/copr

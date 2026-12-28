@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import lzma
+import socket
 import unittest
 import urllib.error
 import xml.etree.ElementTree as ET
@@ -23,6 +24,7 @@ SPEC.loader.exec_module(VERIFIER)
 REPO_NS = "http://linux.duke.edu/metadata/repo"
 COMMON_NS = "http://linux.duke.edu/metadata/common"
 RPM_MAGIC = b"\xed\xab\xee\xdb"
+SAMPLE_XML = b"<?xml version='1.0'?><metadata/>"
 
 
 def make_repository_documents(version="1.0.0", release="9.fc44", arch="noarch"):
@@ -44,7 +46,7 @@ def make_repository_documents(version="1.0.0", release="9.fc44", arch="noarch"):
 
 class PrimaryMetadataCompressionTests(unittest.TestCase):
     def setUp(self):
-        self.xml = b"<?xml version='1.0'?><metadata/>"
+        self.xml = SAMPLE_XML
 
     def test_gzip_metadata(self):
         self.assertEqual(
@@ -70,26 +72,44 @@ class PrimaryMetadataCompressionTests(unittest.TestCase):
             self.xml,
         )
 
-    @patch("subprocess.run")
-    def test_zstd_metadata(self, run):
-        run.return_value.stdout = self.xml
-        self.assertEqual(
-            VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zst"),
-            self.xml,
-        )
+    def test_zstd_metadata(self):
+        with patch.object(VERIFIER, "_run_decompressor", return_value=self.xml) as run:
+            self.assertEqual(
+                VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zst"),
+                self.xml,
+            )
         run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["zstd", "-q", "-d", "-c"])
 
-    @patch("subprocess.run")
-    @patch("tempfile.NamedTemporaryFile")
-    def test_zchunk_metadata(self, temporary_file, run):
-        temporary_file.return_value.__enter__.return_value.name = "/tmp/primary.xml.zck"
-        run.return_value.stdout = self.xml
-        self.assertEqual(
-            VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zck"),
-            self.xml,
-        )
+    def test_zchunk_metadata(self):
+        with patch.object(VERIFIER, "_run_decompressor", return_value=self.xml) as run:
+            self.assertEqual(
+                VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zck"),
+                self.xml,
+            )
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][:2], ["unzck", "-c"])
+        self.assertEqual(run.call_args.args[0], ["unzck", "-c"])
+        self.assertTrue(run.call_args.kwargs["input_path"])
+
+    def test_decompressed_output_limit_is_enforced_during_streaming(self):
+        payload = b"metadata payload larger than configured test limit"
+        compressed = gzip.compress(payload)
+        with patch.object(VERIFIER, "MAX_METADATA_SIZE", 8):
+            with self.assertRaisesRegex(
+                VERIFIER.RepositoryVerificationError, "exceeds the"
+            ):
+                VERIFIER.decompress_metadata(
+                    compressed, "https://repo/primary.xml.gz"
+                )
+
+    def test_compressed_input_limit_is_enforced_before_decompression(self):
+        with patch.object(VERIFIER, "MAX_COMPRESSED_METADATA_SIZE", 4):
+            with self.assertRaisesRegex(
+                VERIFIER.RepositoryVerificationError, "Compressed repository metadata"
+            ):
+                VERIFIER.decompress_metadata(
+                    b"12345", "https://repo/primary.xml.gz"
+                )
 
     def test_unknown_compression_fails_clearly(self):
         with self.assertRaises(VERIFIER.RepositoryVerificationError):
@@ -156,6 +176,13 @@ class RepositoryUrlValidationTests(unittest.TestCase):
             with self.subTest(href=href), self.assertRaises(VERIFIER.RepositoryVerificationError):
                 VERIFIER.repository_url(self.BASE, href)
 
+    def test_rejects_deeply_nested_encoded_traversal(self):
+        encoded_parent = "%2e%2e%2f"
+        for _ in range(12):
+            encoded_parent = encoded_parent.replace("%", "%25")
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
+            VERIFIER.repository_url(self.BASE, encoded_parent + "outside/file.rpm")
+
     def test_rejects_absolute_same_host_path(self):
         with self.assertRaises(VERIFIER.RepositoryVerificationError):
             VERIFIER.repository_url(self.BASE, "https://repo.example/other-project/file.rpm")
@@ -189,7 +216,7 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
     def run_repository(self, *, version="1.0.0", release="9.fc44", arch="noarch"):
         repomd, primary = make_repository_documents(version, release, arch)
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None):
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
             if url.endswith("repomd.xml"):
                 return repomd
             if "primary.xml" in url:
@@ -205,7 +232,7 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
         repomd, primary = make_repository_documents()
         seen = []
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None):
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
             seen.append((url, method, headers, read_limit, deadline))
             if url.endswith("repomd.xml"):
                 return repomd
@@ -247,7 +274,7 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
             f"<size>{len(duplicated)}</size>".encode(),
         )
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None):
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
             if url.endswith("repomd.xml"):
                 return repomd
             return duplicated
@@ -265,7 +292,7 @@ class RepositoryPackageVerificationTests(unittest.TestCase):
             '<location href="repodata/primary.xml"/></data></repomd>'
         ).encode()
 
-        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None):
+        def fake_fetch(url, method="GET", headers=None, read_limit=None, deadline=None, repository_base=None, max_bytes=None):
             return repomd if url.endswith("repomd.xml") else empty_primary
 
         with patch.object(VERIFIER, "fetch", side_effect=fake_fetch):
@@ -315,6 +342,16 @@ class FetchBehaviorTests(unittest.TestCase):
             with self.assertRaises(TimeoutError):
                 VERIFIER.fetch("https://repo.example/file", deadline=199)
         urlopen.assert_not_called()
+
+    @patch("urllib.request.urlopen")
+    def test_fetch_rejects_response_over_byte_limit(self, urlopen):
+        response = MagicMock()
+        response.__enter__.return_value.read.side_effect = [b"1234"]
+        urlopen.return_value = response
+        with self.assertRaisesRegex(
+            VERIFIER.RepositoryVerificationError, "exceeds the 3-byte limit"
+        ):
+            VERIFIER.fetch("https://repo.example/file", max_bytes=3)
 
 
 class RepositoryPropagationTests(unittest.TestCase):
@@ -366,6 +403,20 @@ class RepositoryPropagationTests(unittest.TestCase):
             VERIFIER.verify_all("1.0.0", "9", timeout=30, interval=1)
         self.assertEqual(len(calls), 5)
 
+    def test_socket_timeout_is_retryable_not_a_shared_deadline_failure(self):
+        calls = []
+
+        def verify(fedora, architecture, version, release, deadline=None):
+            calls.append((fedora, architecture))
+            if len(calls) == 1:
+                raise socket.timeout("single request timed out")
+
+        with patch.object(VERIFIER, "verify_repository", side_effect=verify), patch.object(
+            VERIFIER.time, "sleep"
+        ):
+            VERIFIER.verify_all("1.0.0", "9", timeout=30, interval=1)
+        self.assertEqual(len(calls), 5)
+
 
     def test_corrupt_xml_and_compression_fail_without_retry(self):
         for error in (ET.ParseError("bad xml"), gzip.BadGzipFile("bad gzip")):
@@ -396,11 +447,15 @@ class RepositoryPropagationTests(unittest.TestCase):
     def test_redirect_handler_rejects_external_or_out_of_path_target(self):
         base = "https://repo.example/results/project/fedora-44-x86_64/"
         handler = VERIFIER._RepositoryRedirectHandler(base)
+        deeply_encoded_parent = "%2e%2e%2f"
+        for _ in range(12):
+            deeply_encoded_parent = deeply_encoded_parent.replace("%", "%25")
         for target in (
             "https://evil.example/results/project/fedora-44-x86_64/file",
             "https://repo.example/results/other-project/file",
             "https://repo.example/results/project/fedora-44-x86_64/%2e%2e/other/file",
             "https://repo.example/results/project/fedora-44-x86_64/%252e%252e/other/file",
+            "https://repo.example/results/project/fedora-44-x86_64/" + deeply_encoded_parent + "other/file",
         ):
             with self.subTest(target=target), self.assertRaises(
                 VERIFIER.RepositoryVerificationError
@@ -410,23 +465,25 @@ class RepositoryPropagationTests(unittest.TestCase):
                     MagicMock(), 302, "Found", {}, target
                 )
 
-    @patch("subprocess.run")
-    def test_zstd_decompression_uses_remaining_deadline(self, run):
-        run.return_value.stdout = b"<?xml version='1.0'?><metadata/>"
-        with patch.object(VERIFIER, "_remaining", return_value=7):
+    def test_zstd_decompression_receives_shared_deadline(self):
+        with patch.object(VERIFIER, "_run_decompressor", return_value=SAMPLE_XML) as run:
             self.assertEqual(
-                VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zst",
-                                              deadline=123),
-                self.xml,
+                VERIFIER.decompress_metadata(
+                    b"compressed", "https://repo/primary.xml.zst", deadline=123
+                ),
+                SAMPLE_XML,
             )
-        self.assertEqual(run.call_args.kwargs["timeout"], 7)
+        self.assertEqual(run.call_args.args[2], 123)
 
-    @patch("subprocess.run", side_effect=__import__("subprocess").TimeoutExpired("zstd", 1))
-    def test_zstd_decompression_timeout_is_reported(self, run):
-        with patch.object(VERIFIER, "_remaining", return_value=1):
+    def test_zstd_decompression_timeout_is_reported(self):
+        with patch.object(
+            VERIFIER, "_run_decompressor",
+            side_effect=VERIFIER.RepositoryDeadlineExceeded("expired"),
+        ):
             with self.assertRaises(TimeoutError):
-                VERIFIER.decompress_metadata(b"compressed", "https://repo/primary.xml.zst",
-                                              deadline=123)
+                VERIFIER.decompress_metadata(
+                    b"compressed", "https://repo/primary.xml.zst", deadline=123
+                )
 
     def test_timeout_is_shared_with_each_repository(self):
         deadlines = []

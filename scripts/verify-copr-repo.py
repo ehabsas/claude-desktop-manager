@@ -168,9 +168,14 @@ def verify_all(version, release, timeout=300, interval=15):
             try:
                 verify_repository(fedora, architecture, version, release)
             except urllib.error.HTTPError as exc:
-                last_errors[label] = f"HTTP {exc.code}: {exc.reason}"
-                if exc.code not in RETRYABLE_HTTP_CODES:
-                    raise RuntimeError(f"{label}: non-retryable repository HTTP error: {last_errors[label]}") from exc
+                try:
+                    last_errors[label] = f"HTTP {exc.code}: {exc.reason}"
+                    if exc.code not in RETRYABLE_HTTP_CODES:
+                        raise RuntimeError(
+                            f"{label}: non-retryable repository HTTP error: {last_errors[label]}"
+                        ) from exc
+                finally:
+                    exc.close()
             except (urllib.error.URLError, TimeoutError, ET.ParseError, OSError, RuntimeError, ValueError) as exc:
                 last_errors[label] = str(exc)
             else:

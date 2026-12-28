@@ -88,7 +88,8 @@ On Fedora 44 or 45:
     python3 -m unittest discover -s tests -v
     bash tests/test-manager.sh
     bash tests/test-validate-rpm.sh
-    shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh
+    bash tests/test-monitor-copr-build.sh
+    shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
 
 Build the manager RPM and SRPM using the packaging SPEC in packaging/claude-desktop-manager.spec.
 
@@ -111,4 +112,4 @@ Pull requests and pushes to non-main branches run the unit/security checks and b
 
 The manager, its packaging code, and the bundled build scripts are licensed under the GNU General Public License version 3 only. See LICENSE.
 
-The Claude Desktop application downloaded by the manager is separate proprietary software and is not covered by this repository's GPL license.
+The Claude Desktop application downloaded by the manager is separate proprietary software and is not covered by this project's GPL license.

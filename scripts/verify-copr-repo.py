@@ -4,10 +4,8 @@
 """Verify the published manager RPM in every Fedora/architecture COPR repository."""
 
 import argparse
-import bz2
-import gzip
+import http.client
 import hashlib
-import lzma
 import subprocess
 import sys
 import tempfile
@@ -63,13 +61,72 @@ def _set_response_timeout(response, timeout):
             continue
 
 
-def fetch(url, method="GET", headers=None, read_limit=None, deadline=None):
-    """Fetch a response while enforcing the shared wall-clock deadline."""
+def _validate_response_url(response_url, repository_base):
+    """Keep the final response URL inside the exact repository origin and path."""
+    expected = urllib.parse.urlsplit(repository_base)
+    actual = urllib.parse.urlsplit(response_url)
+    try:
+        same_origin = (actual.scheme == expected.scheme and actual.hostname == expected.hostname
+                       and actual.port == expected.port)
+    except ValueError as exc:
+        raise RepositoryVerificationError("Invalid redirected repository URL") from exc
+    decoded_path = actual.path
+    for _ in range(5):
+        decoded = urllib.parse.unquote(decoded_path)
+        if decoded == decoded_path:
+            break
+        decoded_path = decoded
+    escaped_path = (
+        "\\" in decoded_path
+        or not decoded_path.startswith(expected.path)
+        or any(part in (".", "..") for part in decoded_path.split("/"))
+    )
+    if (
+        not same_origin
+        or actual.username is not None
+        or actual.password is not None
+        or actual.query
+        or actual.fragment
+        or escaped_path
+    ):
+        raise RepositoryVerificationError(
+            f"Repository request redirected outside its allowed path: {response_url}"
+        )
+
+
+class _RepositoryRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only when the target remains inside the same COPR repository."""
+
+    def __init__(self, repository_base):
+        super().__init__()
+        self.repository_base = repository_base
+
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        _validate_response_url(new_url, self.repository_base)
+        return super().redirect_request(
+            request, file_pointer, code, message, headers, new_url
+        )
+
+
+def fetch(url, method="GET", headers=None, read_limit=None, deadline=None,
+          repository_base=None):
+    """Fetch a response while enforcing the deadline and repository URL confinement."""
     request_headers = {"User-Agent": USER_AGENT}
     if headers:
         request_headers.update(headers)
     request = urllib.request.Request(url, method=method, headers=request_headers)
-    with urllib.request.urlopen(request, timeout=_remaining(deadline)) as response:
+    timeout = _remaining(deadline)
+    if repository_base is None:
+        response_context = urllib.request.urlopen(request, timeout=timeout)
+    else:
+        opener = urllib.request.build_opener(
+            _RepositoryRedirectHandler(repository_base)
+        )
+        response_context = opener.open(request, timeout=timeout)
+    with response_context as response:
+        final_url = response.geturl()
+        if repository_base is not None and isinstance(final_url, str):
+            _validate_response_url(final_url, repository_base)
         if read_limit is not None:
             chunks = []
             remaining_bytes = read_limit
@@ -96,18 +153,23 @@ def fetch(url, method="GET", headers=None, read_limit=None, deadline=None):
         return b"".join(chunks)
 
 
-def decompress_metadata(metadata, metadata_url):
-    """Decompress primary metadata according to its URL suffix."""
+MAX_METADATA_SIZE = 256 * 1024 * 1024
+
+
+MAX_METADATA_SIZE = 256 * 1024 * 1024
+
+
+def decompress_metadata(metadata, metadata_url, deadline=None):
+    """Decompress primary metadata in a bounded subprocess with a hard timeout."""
     suffix = urllib.parse.urlsplit(metadata_url).path.lower()
     if suffix.endswith(".gz"):
-        return gzip.decompress(metadata)
-    if suffix.endswith(".xz"):
-        return lzma.decompress(metadata)
-    if suffix.endswith(".bz2"):
-        return bz2.decompress(metadata)
-    if suffix.endswith(".zst"):
+        command = ["gzip", "-d", "-c"]
+    elif suffix.endswith(".xz"):
+        command = ["xz", "-d", "-c"]
+    elif suffix.endswith(".bz2"):
+        command = ["bzip2", "-d", "-c"]
+    elif suffix.endswith(".zst"):
         command = ["zstd", "-q", "-d", "-c"]
-        error_name = "zstd"
     elif suffix.endswith(".zck"):
         try:
             with tempfile.NamedTemporaryFile(suffix=".zck") as stream:
@@ -118,18 +180,27 @@ def decompress_metadata(metadata, metadata_url):
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     check=True,
+                    timeout=_remaining(deadline),
                 )
         except FileNotFoundError as exc:
             raise RepositoryVerificationError(
                 "zchunk is required to verify .zck repository metadata"
             ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise TimeoutError("Timed out decompressing zchunk repository metadata") from exc
         except subprocess.CalledProcessError as exc:
             detail = exc.stderr.decode("utf-8", errors="replace").strip()
             raise RepositoryVerificationError(
                 f"Could not decompress zchunk repository metadata: {detail}"
             ) from exc
-        return result.stdout
+        output = result.stdout
+        if len(output) > MAX_METADATA_SIZE:
+            raise RepositoryVerificationError("Decompressed repository metadata is too large")
+        _remaining(deadline)
+        return output
     elif suffix.endswith(".xml"):
+        if len(metadata) > MAX_METADATA_SIZE:
+            raise RepositoryVerificationError("Repository metadata is too large")
         return metadata
     else:
         raise RepositoryVerificationError(
@@ -143,16 +214,22 @@ def decompress_metadata(metadata, metadata_url):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             check=True,
+            timeout=_remaining(deadline),
         )
     except FileNotFoundError as exc:
         raise RepositoryVerificationError(
-            f"{error_name} is required to verify repository metadata"
+            f"{command[0]} is required to verify repository metadata"
         ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError("Timed out decompressing repository metadata") from exc
     except subprocess.CalledProcessError as exc:
         detail = exc.stderr.decode("utf-8", errors="replace").strip()
         raise RepositoryVerificationError(
             f"Could not decompress repository metadata: {detail}"
         ) from exc
+    if len(result.stdout) > MAX_METADATA_SIZE:
+        raise RepositoryVerificationError("Decompressed repository metadata is too large")
+    _remaining(deadline)
     return result.stdout
 
 
@@ -258,13 +335,14 @@ def verify_metadata_checksum(repomd, metadata, metadata_url):
             )
 
 
-def check_rpm_download(url, deadline=None):
+def check_rpm_download(url, deadline=None, repository_base=None):
     """Fetch and validate the RPM lead magic, including servers that ignore Range."""
     content = fetch(
         url,
         headers={"Range": "bytes=0-3"},
         read_limit=4,
         deadline=deadline,
+        repository_base=repository_base,
     )
     if len(content) < len(RPM_MAGIC):
         raise RepositoryVerificationError(
@@ -278,8 +356,8 @@ def check_rpm_download(url, deadline=None):
 
 def verify_repository(fedora, architecture, version, release, deadline=None):
     base = f"{BASE}/{OWNER}/{PROJECT}/fedora-{fedora}-{architecture}/"
-    repomd_url = urllib.parse.urljoin(base, "repodata/repomd.xml")
-    repomd_data = fetch(repomd_url, deadline=deadline)
+    repomd_url = repository_url(base, "repodata/repomd.xml")
+    repomd_data = fetch(repomd_url, deadline=deadline, repository_base=base)
     repomd = ET.fromstring(repomd_data)
     ns = {"r": "http://linux.duke.edu/metadata/repo"}
     primary = repomd.find("r:data[@type='primary']/r:location", ns)
@@ -288,9 +366,9 @@ def verify_repository(fedora, architecture, version, release, deadline=None):
             f"{fedora}/{architecture}: primary metadata location is not published yet"
         )
     metadata_url = repository_url(base, primary.get("href"))
-    compressed_metadata = fetch(metadata_url, deadline=deadline)
+    compressed_metadata = fetch(metadata_url, deadline=deadline, repository_base=base)
     verify_metadata_checksum(repomd, compressed_metadata, metadata_url)
-    metadata = decompress_metadata(compressed_metadata, metadata_url)
+    metadata = decompress_metadata(compressed_metadata, metadata_url, deadline=deadline)
     root = ET.fromstring(metadata)
     common = {"c": "http://linux.duke.edu/metadata/common"}
     packages = []
@@ -325,7 +403,7 @@ def verify_repository(fedora, architecture, version, release, deadline=None):
         )
 
     rpm_url = repository_url(base, location.get("href"))
-    check_rpm_download(rpm_url, deadline=deadline)
+    check_rpm_download(rpm_url, deadline=deadline, repository_base=base)
     print(f"Verified Fedora {fedora} {architecture}: {rpm_url}")
 
 
@@ -338,6 +416,8 @@ def verify_all(version, release, timeout=300, interval=15):
 
     while pending:
         for fedora, architecture in tuple(pending):
+            if time.monotonic() >= deadline:
+                raise TimeoutError("COPR repository verification deadline exceeded")
             label = f"{fedora}/{architecture}"
             try:
                 verify_repository(
@@ -353,13 +433,14 @@ def verify_all(version, release, timeout=300, interval=15):
                     last_errors[label] = detail
                 finally:
                     exc.close()
+            except TimeoutError:
+                raise
             except (
                 RepositoryNotReady,
                 TransientRepositoryError,
                 urllib.error.URLError,
-                TimeoutError,
-                ET.ParseError,
-                OSError,
+                ConnectionError,
+                http.client.HTTPException,
             ) as exc:
                 last_errors[label] = str(exc)
             else:

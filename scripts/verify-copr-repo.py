@@ -231,7 +231,7 @@ def _run_decompressor(command, metadata, deadline=None, *, input_suffix="",
                       input_path=False):
     """Run a decompressor while streaming stdout under a strict size/deadline cap."""
     process = None
-    with tempfile.NamedTemporaryFile(suffix=input_suffix) as source:
+    with tempfile.NamedTemporaryFile(dir="/tmp", suffix=input_suffix) as source:
         source.write(metadata)
         source.flush()
         if input_path:
@@ -242,12 +242,17 @@ def _run_decompressor(command, metadata, deadline=None, *, input_suffix="",
             stdin = source
 
         try:
-            process = subprocess.Popen(
-                command,
-                stdin=stdin,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.DEVNULL,
-            )
+            try:
+                process = subprocess.Popen(
+                    command,
+                    stdin=stdin,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                )
+            except FileNotFoundError as exc:
+                raise RepositoryVerificationError(
+                    f"{command[0]} is required to verify repository metadata"
+                ) from exc
             output = bytearray()
             with selectors.DefaultSelector() as selector:
                 selector.register(process.stdout, selectors.EVENT_READ)
@@ -324,19 +329,13 @@ def decompress_metadata(metadata, metadata_url, deadline=None):
             f"Unsupported primary metadata compression: {suffix or 'unknown'}"
         )
 
-    try:
-        return _run_decompressor(
-            command,
-            metadata,
-            deadline,
-            input_suffix=suffix,
-            input_path=input_path,
-        )
-    except FileNotFoundError as exc:
-        tool = command[0]
-        raise RepositoryVerificationError(
-            f"{tool} is required to verify repository metadata"
-        ) from exc
+    return _run_decompressor(
+        command,
+        metadata,
+        deadline,
+        input_suffix=suffix,
+        input_path=input_path,
+    )
 
 def repository_url(base, href):
     """Resolve a metadata URL and confine it to the exact HTTPS COPR repository."""

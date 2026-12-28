@@ -54,6 +54,15 @@ class PrimaryMetadataCompressionTests(unittest.TestCase):
             self.xml,
         )
 
+    def test_gzip_decompression_ignores_stale_default_tempdir(self):
+        with patch.object(VERIFIER.tempfile, "tempdir", "/tmp/nonexistent-copr-test-dir"):
+            self.assertEqual(
+                VERIFIER.decompress_metadata(
+                    gzip.compress(self.xml), "https://repo/primary.xml.gz"
+                ),
+                self.xml,
+            )
+
     def test_xz_metadata(self):
         self.assertEqual(
             VERIFIER.decompress_metadata(lzma.compress(self.xml), "https://repo/primary.xml.xz"),

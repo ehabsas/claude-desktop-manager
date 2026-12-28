@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -81,6 +81,10 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-10
+- Match the native DEB payload archive to the generated SPEC Source0.
+- Add regression coverage for missing, ambiguous, and mismatched payload archives.
+
 * Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-9
 - Publish and verify the noarch manager RPM in all Fedora 44/45 COPR repositories.
 - Validate repository metadata checksums and RPM download availability after propagation.

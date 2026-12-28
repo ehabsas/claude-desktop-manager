@@ -193,6 +193,21 @@ select_deb() {
     printf '%s\n' "${matches[0]}"
 }
 
+select_payload_archive() {
+    local directory="$1" spec_file="$2" source_name
+    local -a source_names=() archives=()
+    mapfile -t source_names < <(awk '$1 == "Source0:" { if (NF == 2) print $2; else print "" }' "$spec_file")
+    [[ "${#source_names[@]}" -eq 1 ]] || die "Generated SPEC must declare exactly one valid Source0 archive."
+    source_name="${source_names[0]}"
+    [[ -n "$source_name" && "$source_name" == "${source_name##*/}" && "$source_name" != . && "$source_name" != .. ]] \
+        || die "Generated SPEC contains an invalid Source0 archive name."
+    mapfile -t archives < <(find "$directory" -maxdepth 1 -type f \( -name '*.tar' -o -name '*.tar.*' \) -print)
+    [[ "${#archives[@]}" -eq 1 ]] || die "Native SPEC generation did not produce exactly one DEB payload archive."
+    [[ "${archives[0]##*/}" == "$source_name" && -s "${archives[0]}" ]] \
+        || die "Generated DEB payload archive does not match SPEC Source0: $source_name"
+    printf '%s\n' "${archives[0]}"
+}
+
 validate_built_rpm() {
     local rpm_file="$1" fedora="$2" arch="$3" version="$4" expected actual
     local name epoch rpm_version_value rpm_release rpm_arch expected_epoch expected_version expected_release
@@ -210,8 +225,8 @@ validate_built_rpm() {
 build_and_install() {
     local mode="$1" fedora="$2" arch="$3" deb_arch="$4" version="$5" current expected
     local installed_epoch installed_version installed_release comparison
-    local deb_file topdir rpm_file size size_human
-    local -a sources=() rpms=()
+    local deb_file topdir rpm_file payload_archive size size_human
+    local -a rpms=()
     local candidate_epoch candidate_version candidate_release
     [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
     current="$(installed_label)"
@@ -250,10 +265,9 @@ build_and_install() {
 
     topdir="$TEMP_DIR/rpmbuild"
     mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-    mapfile -t sources < <(find "$TEMP_DIR/spec" -maxdepth 1 -type f -name 'data.tar.*' -print)
-    [[ "${#sources[@]}" -eq 1 ]] || die "Native SPEC generation did not produce exactly one DEB payload archive."
-    install -m0644 "${sources[0]}" "$topdir/SOURCES/"
     install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
+    payload_archive="$(select_payload_archive "$TEMP_DIR/spec" "$topdir/SPECS/claude-desktop.spec")"
+    install -m0644 "$payload_archive" "$topdir/SOURCES/"
 
     step "Building the native Fedora RPM locally"
     timeout 1800s rpmbuild -bb --define "_topdir $topdir" "$topdir/SPECS/claude-desktop.spec"

@@ -34,6 +34,32 @@ assert_eq "$(select_deb "$tmp/debs")" "$tmp/debs/claude-desktop_1.2.3_amd64.deb"
 printf 'second deb\n' > "$tmp/debs/claude-desktop_1.2.4_amd64.deb"
 if (select_deb "$tmp/debs") >/dev/null 2>&1; then fail "rejects ambiguous DEB files"; else pass "rejects ambiguous DEB files"; fi
 
+mkdir -p "$tmp/spec"
+printf 'Source0: claude-desktop-data.tar.gz\n' > "$tmp/spec/claude-desktop.spec"
+printf 'payload\n' > "$tmp/spec/claude-desktop-data.tar.gz"
+assert_eq "$(select_payload_archive "$tmp/spec" "$tmp/spec/claude-desktop.spec")" \
+    "$tmp/spec/claude-desktop-data.tar.gz" "selects the payload archive declared by SPEC Source0"
+rm "$tmp/spec/claude-desktop-data.tar.gz"
+if (select_payload_archive "$tmp/spec" "$tmp/spec/claude-desktop.spec") >/dev/null 2>&1; then
+    fail "rejects a missing Source0 payload archive"
+else
+    pass "rejects a missing Source0 payload archive"
+fi
+printf 'payload\n' > "$tmp/spec/claude-desktop-data.tar.gz"
+printf 'extra\n' > "$tmp/spec/extra.tar.xz"
+if (select_payload_archive "$tmp/spec" "$tmp/spec/claude-desktop.spec") >/dev/null 2>&1; then
+    fail "rejects multiple payload archives"
+else
+    pass "rejects multiple payload archives"
+fi
+rm "$tmp/spec/extra.tar.xz"
+printf 'Source0: unexpected.tar.gz\n' > "$tmp/spec/claude-desktop.spec"
+if (select_payload_archive "$tmp/spec" "$tmp/spec/claude-desktop.spec") >/dev/null 2>&1; then
+    fail "rejects a payload archive that does not match SPEC Source0"
+else
+    pass "rejects a payload archive that does not match SPEC Source0"
+fi
+
 if [[ "$EUID" -eq 0 ]]; then
     require_tools() { :; }
     with_operation_lock() { DISPATCHED_MODE="$1"; }

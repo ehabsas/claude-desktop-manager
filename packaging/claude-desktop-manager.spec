@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only

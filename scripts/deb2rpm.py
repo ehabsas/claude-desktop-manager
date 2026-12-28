@@ -49,6 +49,8 @@ def safe_rpm_path(name):
         return None
     if name.startswith("/") or any(part in ("", ".", "..") for part in name.split("/")):
         raise RuntimeError(f"Unsafe path in DEB data archive: {name}")
+    if "%" in name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        return None
     path = "/" + name
     return '"' + path.replace("\\", "\\\\").replace('"', '\\"') + '"' if any(c.isspace() for c in path) else path
 
@@ -154,6 +156,59 @@ def validate_data_archive(data_archive):
                 names.append(archive_listing_name(member))
     validate_archive_members(members)
     return names
+
+
+def filter_data_archive(source, destination):
+    """Repack the DEB payload without paths unsafe to embed in an RPM SPEC."""
+    validate_data_archive(source)
+    destination = Path(destination)
+    skipped = []
+
+    def copy_members(archive, output):
+        for member in archive:
+            if safe_rpm_path(member.name) is None:
+                normalized = member.name.removeprefix("./").rstrip("/")
+                critical = (
+                    (member.isfile() and bool(member.mode & 0o111))
+                    or normalized == "usr/bin/claude-desktop"
+                    or normalized == "usr/share/applications/claude-desktop.desktop"
+                    or normalized.startswith("usr/lib/claude-desktop/")
+                    or normalized == "usr/lib/claude-desktop"
+                )
+                if critical:
+                    raise RuntimeError(
+                        f"Unsafe filename belongs to a critical Claude Desktop payload path: {member.name!r}"
+                    )
+                skipped.append(member.name)
+                print(
+                    f"[WARNING] Skipping DEB archive entry with RPM-unsafe filename: {member.name!r}",
+                    file=sys.stderr,
+                )
+                continue
+            payload = archive.extractfile(member) if member.isfile() else None
+            output.addfile(member, payload)
+
+    if str(source).endswith(".tar.zst"):
+        process = subprocess.Popen(["zstd", "-dc", str(source)], stdout=subprocess.PIPE)
+        try:
+            with tarfile.open(fileobj=process.stdout, mode="r|") as archive:
+                with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
+                    copy_members(archive, output)
+        finally:
+            if process.stdout:
+                process.stdout.close()
+            status = process.wait()
+        if status != 0:
+            destination.unlink(missing_ok=True)
+            raise RuntimeError(f"Could not decompress DEB data archive (zstd exit {status})")
+    else:
+        with tarfile.open(source, mode="r|*") as archive:
+            with tarfile.open(destination, mode="w:gz", format=tarfile.PAX_FORMAT) as output:
+                copy_members(archive, output)
+
+    if not skipped:
+        print("[INFO] No RPM-unsafe filenames found in the DEB payload.", file=sys.stderr)
+    return validate_data_archive(destination)
 
 
 def rpm_file_entries(archive_listing, package_name):
@@ -493,23 +548,14 @@ def main():
     summary = description[0].replace("%", "%%")[:200]
     long_description = "\n".join(description[1:]).strip() or summary
     long_description = long_description.replace("%", "%%")
+    if not data_archive.name.endswith(ARCHIVE_SUFFIXES):
+        raise RuntimeError(f"Unsupported data archive format: {data_archive.name}")
+    filtered_archive = out / "claude-desktop-data.tar.gz"
+    listing = filter_data_archive(data_archive, filtered_archive)
+    data_archive.unlink()
+    data_archive = filtered_archive
     archive_name = data_archive.name
-    if not archive_name.endswith(ARCHIVE_SUFFIXES):
-        raise RuntimeError(f"Unsupported data archive format: {archive_name}")
-    if archive_name.endswith(".tar.zst"):
-        extract = "tar --zstd -xf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.xz"):
-        extract = "tar -xJf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.gz"):
-        extract = "tar -xzf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.bz2"):
-        extract = "tar -xjf %{SOURCE0} -C %{buildroot}"
-    elif archive_name.endswith(".tar.lzma"):
-        extract = "tar --lzma -xf %{SOURCE0} -C %{buildroot}"
-    else:
-        extract = "tar -xf %{SOURCE0} -C %{buildroot}"
-
-    listing = validate_data_archive(data_archive)
+    extract = "tar -xzf %{SOURCE0} -C %{buildroot}"
     files = rpm_file_entries(listing, fields["Package"])
     if not files:
         raise RuntimeError("Could not derive a non-empty RPM %files list from data.tar")

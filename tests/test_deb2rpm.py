@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Ehab El-Gedawy
+import contextlib
 import io
 import tarfile
 import tempfile
@@ -16,6 +17,7 @@ from scripts.deb2rpm import (
     validate_data_archive,
     convert_debian_dependencies,
     control_fields,
+    filter_data_archive,
     resolve_fedora_package,
     rpm_architecture,
     rpm_changelog,
@@ -133,6 +135,71 @@ class DebianMetadataTests(unittest.TestCase):
         member.type = __import__("tarfile").CHRTYPE
         with self.assertRaisesRegex(RuntimeError, "Unsupported special file"):
             validate_tar_member(member)
+
+    def test_filter_skips_macro_and_control_character_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            unsafe_names = [
+                "usr/share/%{danger}",
+                "usr/share/%(touch /tmp/rpm-path-pwned)",
+                "usr/share/bad\\nname",
+                "usr/share/bad\\tname",
+            ]
+            with tarfile.open(source, "w") as archive:
+                for name in unsafe_names:
+                    payload = b"untrusted"
+                    member = tarfile.TarInfo(name)
+                    member.size = len(payload)
+                    archive.addfile(member, io.BytesIO(payload))
+                safe = tarfile.TarInfo("usr/share/claude-desktop/readme")
+                safe.size = 4
+                archive.addfile(safe, io.BytesIO(b"safe"))
+            warning_output = io.StringIO()
+            with contextlib.redirect_stderr(warning_output):
+                listing = filter_data_archive(source, destination)
+            self.assertIn("Skipping DEB archive entry", warning_output.getvalue())
+            self.assertEqual(listing, ["usr/share/claude-desktop/readme"])
+            with tarfile.open(destination, "r:gz") as archive:
+                self.assertEqual(archive.getnames(), ["usr/share/claude-desktop/readme"])
+
+    def test_filter_fails_closed_for_unsafe_executable_payload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/lib/claude-desktop/%{main-binary}")
+            member.mode = 0o755
+            member.size = 3
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member, io.BytesIO(b"app"))
+            with self.assertRaisesRegex(RuntimeError, "critical Claude Desktop payload"):
+                filter_data_archive(source, destination)
+
+    @unittest.skipUnless(shutil.which("rpmspec"), "rpmspec is not installed")
+    def test_filtered_paths_cannot_execute_rpm_macros(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            marker = Path(directory) / "macro-executed"
+            member = tarfile.TarInfo(f"usr/share/%(touch {marker})")
+            member.size = 1
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member, io.BytesIO(b"x"))
+            listing = filter_data_archive(source, destination)
+            spec = Path(directory) / "filtered.spec"
+            files = "\\n".join(rpm_file_entries(listing, "claude-desktop"))
+            spec.write_text(
+                "Name: filtered-test\\nVersion: 1\\nRelease: 1\\nSummary: test\\n"
+                "License: MIT\\n%description\\nTest\\n%prep\\n%build\\n"
+                "%install\\nmkdir -p %{buildroot}\\n%files\\n" + files + "\\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["rpmspec", "-P", str(spec)], check=False,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(marker.exists())
 
     def test_rpm_file_list_does_not_claim_shared_parent_directories(self):
         entries = rpm_file_entries(

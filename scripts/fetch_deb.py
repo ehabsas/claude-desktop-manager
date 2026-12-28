@@ -88,7 +88,12 @@ def verify_signed_index(index_bytes, architecture):
     """Verify signed Anthropic APT metadata and the exact Packages index digest."""
     inrelease_url = BASE + "dists/stable/InRelease"
     key_bytes = download_bytes(KEY_URL)
-    inrelease_bytes = download_bytes(inrelease_url)
+    try:
+        inrelease_bytes = download_bytes(inrelease_url)
+        inrelease_download_error = None
+    except Exception as exc:
+        inrelease_bytes = None
+        inrelease_download_error = str(exc)
     metadata_bytes = None
     metadata_source = None
     with tempfile.TemporaryDirectory(prefix="claude-apt-trust-") as directory:
@@ -97,7 +102,8 @@ def verify_signed_index(index_bytes, architecture):
         keyring_path = directory / "anthropic-keyring.gpg"
         inrelease_path = directory / "InRelease"
         key_path.write_bytes(key_bytes)
-        inrelease_path.write_bytes(inrelease_bytes)
+        if inrelease_bytes is not None:
+            inrelease_path.write_bytes(inrelease_bytes)
 
         fingerprint = subprocess.run(
             ["gpg", "--batch", "--with-colons", "--show-keys", str(key_path)],
@@ -133,15 +139,21 @@ def verify_signed_index(index_bytes, architecture):
         if keyring_path.stat().st_size == 0:
             raise RuntimeError("Could not export the pinned Anthropic signing key")
 
-        verification = subprocess.run(
-            ["gpgv", "--keyring", str(keyring_path), str(inrelease_path)],
-            check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        )
-        if verification.returncode == 0:
+        if inrelease_bytes is not None:
+            verification = subprocess.run(
+                ["gpgv", "--keyring", str(keyring_path), str(inrelease_path)],
+                check=False, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+        else:
+            verification = None
+
+        if verification is not None and verification.returncode == 0:
             metadata_bytes = inrelease_bytes
             metadata_source = "InRelease"
         else:
-            inrelease_error = verification.stderr.strip() or verification.stdout.strip() or "no GPG diagnostic"
+            inrelease_error = inrelease_download_error or (
+                verification.stderr.strip() or verification.stdout.strip() or "no GPG diagnostic"
+            )
             release_path = directory / "Release"
             signature_path = directory / "Release.gpg"
             try:

@@ -111,6 +111,22 @@ class SignedAptIndexTests(unittest.TestCase):
 
     @patch("scripts.fetch_deb.subprocess.run")
     @patch("scripts.fetch_deb.download_bytes")
+    def test_uses_detached_release_signature_when_inrelease_download_fails(self, download, run):
+        index = b"Package: claude-desktop\\n"
+        digest = hashlib.sha256(index).hexdigest()
+        release = (
+            "Origin: Anthropic\\n"
+            "SHA256:\\n"
+            f" {digest} 123 main/binary-amd64/Packages\\n"
+        ).encode()
+        download.side_effect = [b"public key", OSError("InRelease unavailable"),
+                                release, b"detached signature"]
+        self.configure_gpg(run)
+        self.assertEqual(fetch_deb.verify_signed_index(index, "amd64"), "Release.gpg")
+        self.assertEqual(run.call_count, 4)
+
+    @patch("scripts.fetch_deb.subprocess.run")
+    @patch("scripts.fetch_deb.download_bytes")
     def test_uses_detached_release_signature_when_inrelease_signature_is_bad(self, download, run):
         index = b"Package: claude-desktop\n"
         digest = hashlib.sha256(index).hexdigest()

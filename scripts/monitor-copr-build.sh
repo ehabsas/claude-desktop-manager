@@ -5,7 +5,7 @@ set -euo pipefail
 : "${PACKAGE_VERSION:?PACKAGE_VERSION is required}"
 : "${PACKAGE_RELEASE:?PACKAGE_RELEASE is required}"
 
-dnf -y install copr-cli curl jq
+dnf -y install copr-cli curl jq python3
 install -d -m0700 /root/.config
 printf '%s\n' "$COPR_CONFIG" > /root/.config/copr
 chmod 0600 /root/.config/copr
@@ -13,7 +13,7 @@ chmod 0600 /root/.config/copr
 readonly expected="${PACKAGE_VERSION}-${PACKAGE_RELEASE}"
 readonly api="https://copr.fedorainfracloud.org/api_3"
 readonly project="ehabsas/claude-desktop-manager"
-readonly expected_chroots=("fedora-44-x86_64" "fedora-45-x86_64")
+readonly expected_chroots=("fedora-44-x86_64" "fedora-44-aarch64" "fedora-45-x86_64" "fedora-45-aarch64")
 
 builds="$(curl --fail --silent --show-error \
   "$api/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
@@ -123,6 +123,7 @@ for ((attempt = 1; attempt <= 600; attempt++)); do
   if [[ "$all_expected" == true && "$all_terminal" == true ]]; then
     if [[ "$all_succeeded" == true ]]; then
       echo "All requested COPR chroots succeeded."
+      python3 /usr/local/bin/verify-copr-repo.py --version "$PACKAGE_VERSION" --release "$PACKAGE_RELEASE"
       exit 0
     fi
 

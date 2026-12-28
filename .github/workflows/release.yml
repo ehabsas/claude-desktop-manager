@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main]
   push:
-    branches: [main]
+    branches: ['**']
     paths:
       - "bin/**"
       - "packaging/**"
@@ -43,6 +43,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           docker run --rm \
+            -e GITHUB_REF \
             -v "${GITHUB_WORKSPACE}:/work" \
             -w /work \
             fedora:45 bash -euo pipefail -c '
@@ -63,19 +64,26 @@ jobs:
               install -m0644 scripts/deb2rpm-universal.py rpmbuild/SOURCES/
               install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
-              rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
-              mapfile -t rpms < <(find rpmbuild/RPMS -type f -name "*.rpm")
+              if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+                rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
+              else
+                rpmbuild -bs --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
+              fi
               mapfile -t srpms < <(find rpmbuild/SRPMS -type f -name "*.src.rpm")
-              test "${#rpms[@]}" -eq 1
               test "${#srpms[@]}" -eq 1
-              test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
-              test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
-              rpm -qp --requires "${rpms[0]}" | sort
-              rpm -qpl "${rpms[0]}" | sort
-              rpm -qpl "${rpms[0]}" | grep -Fq "/usr/libexec/claude-desktop-manager/deb2rpm-universal.py"
-              rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
-              rpm -qp --scripts "${rpms[0]}"
-              cp "${rpms[0]}" "${srpms[0]}" /work/dist/
+              cp "${srpms[0]}" /work/dist/
+              if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+                mapfile -t rpms < <(find rpmbuild/RPMS -type f -name "*.rpm")
+                test "${#rpms[@]}" -eq 1
+                test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
+                test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
+                rpm -qp --requires "${rpms[0]}" | sort
+                rpm -qpl "${rpms[0]}" | sort
+                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/libexec/claude-desktop-manager/deb2rpm-universal.py"
+                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
+                rpm -qp --scripts "${rpms[0]}"
+                cp "${rpms[0]}" /work/dist/
+              fi
               cd /work
               sha256sum dist/* > dist/SHA256SUMS
               sha256sum --check dist/SHA256SUMS
@@ -89,6 +97,7 @@ jobs:
 
 
   integration-build:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 x86_64)
     needs: build
     runs-on: ubuntu-latest
@@ -124,6 +133,7 @@ jobs:
             '
 
   decide-copr-publish:
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Decide whether COPR publishing is requested
     needs: build
     runs-on: ubuntu-latest
@@ -209,7 +219,8 @@ jobs:
             -e PACKAGE_VERSION \
             -e PACKAGE_RELEASE \
             -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
-            -v "${GITHUB_WORKSPACE}/scripts/monitor-copr-build.sh:/usr/local/bin/monitor-copr-build.sh:ro" \
+            -v "${GITHUB_WORKSPACE}/scripts/monitor-copr-build.sh:/usr/local/bin/monitor-copr-build.sh:ro" \\
+            -v "${GITHUB_WORKSPACE}/scripts/verify-copr-repo.py:/usr/local/bin/verify-copr-repo.py:ro" \
             fedora:45 bash -euo pipefail -c '
               bash /usr/local/bin/monitor-copr-build.sh
             '

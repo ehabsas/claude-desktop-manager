@@ -29,7 +29,7 @@ Build and install an update only when Anthropic has published a newer version:
 
     sudo claude-desktop-manager update
 
-The manager installs the local RPM build dependencies on first use. It downloads both official DEB architectures to generate one architecture-aware SPEC, but builds and installs only the native RPM for the current Fedora host.
+The manager installs the local RPM build dependencies on first use. It downloads only the official DEB package matching the current host architecture, generates a Fedora- and architecture-specific SPEC, and builds and installs that native RPM.
 
 ## Optional automatic updates
 

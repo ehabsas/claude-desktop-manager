@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        7%{?dist}
+Release:        8%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -81,6 +81,10 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-8
+- Download and build only the native host architecture package.
+- Avoid cross-Fedora and cross-architecture dependency resolution during local installs.
+
 * Mon Dec 28 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-7
 - Keep progress and status messages out of captured version and metadata output.
 

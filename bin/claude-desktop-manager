@@ -55,6 +55,14 @@ platform() {
     printf '%s %s\n' "$fedora" "$arch"
 }
 
+deb_arch_for_rpm() {
+    case "$1" in
+        x86_64) printf 'amd64\n' ;;
+        aarch64) printf 'arm64\n' ;;
+        *) die "Unsupported RPM architecture: $1." ;;
+    esac
+}
+
 installed_label() {
     rpm -q --qf '%{EPOCHNUM} %{VERSION} %{RELEASE}\n' "$PACKAGE_NAME" 2>/dev/null || true
 }
@@ -111,35 +119,25 @@ fetch_metadata() {
 }
 
 load_upstream_metadata() {
-    local amd64_file="$TEMP_DIR/metadata/amd64/upstream.json"
-    local arm64_file="$TEMP_DIR/metadata/arm64/upstream.json"
-    local amd64_version arm64_version
-    fetch_metadata amd64
-    fetch_metadata arm64
-    jq -e '.architecture == "amd64" and (.size | type == "number" and . > 0)' "$amd64_file" >/dev/null \
-        || die "Invalid signed amd64 package metadata."
-    jq -e '.architecture == "arm64" and (.size | type == "number" and . > 0)' "$arm64_file" >/dev/null \
-        || die "Invalid signed arm64 package metadata."
-    amd64_version="$(jq -er '.version' "$amd64_file")"
-    arm64_version="$(jq -er '.version' "$arm64_file")"
-    [[ "$amd64_version" == "$arm64_version" ]] \
-        || die "Anthropic publishes different stable versions: amd64=$amd64_version, arm64=$arm64_version."
-    printf '%s\n' "$amd64_version"
+    local deb_arch="$1" metadata_file="$TEMP_DIR/metadata/$1/upstream.json"
+    fetch_metadata "$deb_arch"
+    jq -e --arg arch "$deb_arch" '.architecture == $arch and (.size | type == "number" and . > 0)' "$metadata_file" >/dev/null \
+        || die "Invalid signed $deb_arch package metadata."
+    jq -er '.version' "$metadata_file"
 }
 
 total_download_size() {
-    jq -s 'map(.size) | add' \
-        "$TEMP_DIR/metadata/amd64/upstream.json" \
-        "$TEMP_DIR/metadata/arm64/upstream.json"
+    jq -er '.size' "$TEMP_DIR/metadata/$1/upstream.json"
 }
 
 show_status() {
-    local fedora arch version expected current installed_epoch installed_version installed_release
+    local fedora arch deb_arch version expected current installed_epoch installed_version installed_release
     local candidate_epoch candidate_version candidate_release comparison size size_human
     step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
+    deb_arch="$(deb_arch_for_rpm "$arch")"
     TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claude-desktop-manager-check.XXXXXXXX")"
-    version="$(load_upstream_metadata)"
+    version="$(load_upstream_metadata "$deb_arch")"
     expected="$(rpm_evr_for_upstream "$version" "$fedora")"
     read -r candidate_epoch candidate_version candidate_release <<< "$expected"
     current="$(installed_label)"
@@ -158,10 +156,10 @@ show_status() {
             printf 'Installed RPM is newer than Anthropic stable: %s\n' "$current"
         fi
     fi
-    size="$(total_download_size)"
+    size="$(total_download_size "$deb_arch")"
     [[ "$size" =~ ^[0-9]+$ ]] || die "Invalid upstream download size."
     size_human="$(numfmt --to=iec-i --suffix=B "$size")"
-    printf 'Combined upstream DEB download size (both architectures): %s (%s bytes)\n' "$size_human" "$size"
+    printf 'Upstream DEB download size (%s): %s (%s bytes)\n' "$deb_arch" "$size_human" "$size"
     printf 'Target build: Fedora %s / %s\n' "$fedora" "$arch"
 }
 
@@ -199,9 +197,9 @@ validate_built_rpm() {
 }
 
 build_and_install() {
-    local mode="$1" fedora="$2" arch="$3" version="$4" current expected
+    local mode="$1" fedora="$2" arch="$3" deb_arch="$4" version="$5" current expected
     local installed_epoch installed_version installed_release comparison
-    local amd64_deb arm64_deb topdir rpm_file size size_human
+    local deb_file topdir rpm_file size size_human
     local -a sources=() rpms=()
     local candidate_epoch candidate_version candidate_release
     [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
@@ -225,30 +223,25 @@ build_and_install() {
     fi
 
     ensure_build_dependencies
-    size="$(total_download_size)"
+    size="$(total_download_size "$deb_arch")"
     size_human="$(numfmt --to=iec-i --suffix=B "$size")"
-    log "Downloading both official architecture packages ($size_human total)."
+    log "Downloading the official $deb_arch package ($size_human)."
 
-    mkdir -p "$TEMP_DIR/upstream/amd64" "$TEMP_DIR/upstream/arm64" "$TEMP_DIR/spec"
-    step "Downloading and verifying Anthropic's official DEB packages"
-    python3 "$LIBEXEC_DIR/fetch_deb.py" --architecture amd64 --version "$version" \
-        --output-dir "$TEMP_DIR/upstream/amd64"
-    python3 "$LIBEXEC_DIR/fetch_deb.py" --architecture arm64 --version "$version" \
-        --output-dir "$TEMP_DIR/upstream/arm64"
-    amd64_deb="$(select_deb "$TEMP_DIR/upstream/amd64")"
-    arm64_deb="$(select_deb "$TEMP_DIR/upstream/arm64")"
+    mkdir -p "$TEMP_DIR/upstream/$deb_arch" "$TEMP_DIR/spec"
+    step "Downloading and verifying Anthropic's official $deb_arch DEB"
+    python3 "$LIBEXEC_DIR/fetch_deb.py" --architecture "$deb_arch" --version "$version" \
+        --output-dir "$TEMP_DIR/upstream/$deb_arch"
+    deb_file="$(select_deb "$TEMP_DIR/upstream/$deb_arch")"
 
-    step "Generating the universal RPM SPEC from both verified DEBs"
-    python3 "$LIBEXEC_DIR/deb2rpm-universal.py" "$amd64_deb" "$arm64_deb" \
-        --metadata-amd64 "$TEMP_DIR/upstream/amd64/upstream.json" \
-        --metadata-arm64 "$TEMP_DIR/upstream/arm64/upstream.json" \
+    step "Generating the Fedora $fedora / $arch RPM SPEC"
+    python3 "$LIBEXEC_DIR/deb2rpm.py" "$deb_file" --fedora-version "$fedora" \
         --packaging-release "$PACKAGING_RELEASE" --output-dir "$TEMP_DIR/spec"
 
     topdir="$TEMP_DIR/rpmbuild"
     mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
-    mapfile -t sources < <(find "$TEMP_DIR/spec" -maxdepth 1 -type f -name 'claude-desktop-*-data.tar*' -print)
-    [[ "${#sources[@]}" -eq 2 ]] || die "Universal SPEC generation did not produce exactly two architecture payloads."
-    install -m0644 "${sources[@]}" "$topdir/SOURCES/"
+    mapfile -t sources < <(find "$TEMP_DIR/spec" -maxdepth 1 -type f -name 'data.tar.*' -print)
+    [[ "${#sources[@]}" -eq 1 ]] || die "Native SPEC generation did not produce exactly one DEB payload archive."
+    install -m0644 "${sources[0]}" "$topdir/SOURCES/"
     install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
 
     step "Building the native Fedora RPM locally"
@@ -266,17 +259,18 @@ build_and_install() {
 }
 
 install_or_update() {
-    local mode="$1" fedora arch version
+    local mode="$1" fedora arch deb_arch version
     [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
     step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
-    log "Detected Fedora $fedora / $arch."
+    deb_arch="$(deb_arch_for_rpm "$arch")"
+    log "Detected Fedora $fedora / $arch (Anthropic architecture: $deb_arch)."
     validate_cache_dir
     create_workspace "$WORK_DIR"
-    step "Checking Anthropic's latest stable package"
-    version="$(load_upstream_metadata)"
+    step "Checking Anthropic's latest stable package for $deb_arch"
+    version="$(load_upstream_metadata "$deb_arch")"
     log "Latest stable Anthropic version: $version"
-    build_and_install "$mode" "$fedora" "$arch" "$version"
+    build_and_install "$mode" "$fedora" "$arch" "$deb_arch" "$version"
     step "Finished"
 }
 

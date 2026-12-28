@@ -18,6 +18,8 @@ captured="$(log "test log channel" 2>/dev/null; printf 'version')"
 assert_eq "$captured" "version" "status output does not pollute captured command output"
 
 assert_eq "$(rpm_evr_for_upstream '1.2.3-1' 45)" "0 1.2.3 1.1.fc45" "converts Debian version into Fedora RPM EVR"
+assert_eq "$(deb_arch_for_rpm x86_64)" "amd64" "maps x86_64 to Anthropic amd64"
+assert_eq "$(deb_arch_for_rpm aarch64)" "arm64" "maps aarch64 to Anthropic arm64"
 assert_eq "$(rpm_evr_for_upstream '2:1.2.3-4' 44)" "2 1.2.3 4.1.fc44" "preserves Debian epoch and revision"
 assert_eq "$(rpm_label_compare 0 1.10 1 0 1.9 99)" "1" "RPM comparison handles numeric version segments"
 assert_eq "$(rpm_label_compare 0 1.2 2 0 1.2 1)" "1" "RPM comparison includes release"

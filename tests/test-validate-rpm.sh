@@ -7,7 +7,7 @@ root_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 temporary_dir="$(mktemp -d)"
 trap 'rm -rf "${temporary_dir}"' EXIT
 mkdir -p "${temporary_dir}/bin"
-touch "${temporary_dir}/package.rpm"
+printf '%s\n' 'fake RPM payload' > "${temporary_dir}/package.rpm"
 
 cat > "${temporary_dir}/bin/rpm" <<'RPM'
 #!/usr/bin/env bash

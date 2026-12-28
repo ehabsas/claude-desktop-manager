@@ -115,7 +115,10 @@ jobs:
               fi
               chmod 0600 /run/lock/claude-desktop-manager.lock
               claude-desktop-manager install
-              rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n" claude-desktop
+              installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
+              echo "Installed application package: $installed"
+              [[ "$installed" == claude-desktop\ *\ x86_64 ]]
+              rpm -V claude-desktop
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '

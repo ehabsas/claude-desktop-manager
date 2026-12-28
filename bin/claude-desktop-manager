@@ -7,14 +7,14 @@ readonly PACKAGE_NAME="claude-desktop"
 readonly PACKAGING_RELEASE="1"
 readonly LOCK_FILE="/run/lock/claude-desktop-manager.lock"
 
-WORK_DIR="\${CLAUDE_DESKTOP_MANAGER_CACHE:-/var/cache/claude-desktop-manager}"
+WORK_DIR="${CLAUDE_DESKTOP_MANAGER_CACHE:-/var/cache/claude-desktop-manager}"
 TEMP_DIR=""
 CURRENT_STEP="Starting"
 
-if [[ -n "\${CLAUDE_DESKTOP_MANAGER_LIBEXEC:-}" ]]; then
+if [[ -n "${CLAUDE_DESKTOP_MANAGER_LIBEXEC:-}" ]]; then
     LIBEXEC_DIR="$CLAUDE_DESKTOP_MANAGER_LIBEXEC"
-elif [[ -d "$(dirname -- "\${BASH_SOURCE[0]}")/../scripts" ]]; then
-    LIBEXEC_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")/../scripts" && pwd)"
+elif [[ -d "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" ]]; then
+    LIBEXEC_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" && pwd)"
 else
     LIBEXEC_DIR="/usr/libexec/claude-desktop-manager"
 fi
@@ -138,7 +138,7 @@ show_status() {
     local candidate_epoch candidate_version candidate_release comparison size size_human
     step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
-    TEMP_DIR="$(mktemp -d "\${TMPDIR:-/tmp}/claude-desktop-manager-check.XXXXXXXX")"
+    TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claude-desktop-manager-check.XXXXXXXX")"
     version="$(load_upstream_metadata)"
     expected="$(rpm_evr_for_upstream "$version" "$fedora")"
     read -r candidate_epoch candidate_version candidate_release <<< "$expected"
@@ -180,8 +180,8 @@ select_deb() {
     local directory="$1"
     local -a matches=()
     mapfile -t matches < <(find "$directory" -maxdepth 1 -type f -name 'claude-desktop_*.deb' -print)
-    [[ "\${#matches[@]}" -eq 1 && -s "\${matches[0]}" ]] || die "Expected exactly one downloaded Claude Desktop DEB in $directory."
-    printf '%s\n' "\${matches[0]}"
+    [[ "${#matches[@]}" -eq 1 && -s "${matches[0]}" ]] || die "Expected exactly one downloaded Claude Desktop DEB in $directory."
+    printf '%s\n' "${matches[0]}"
 }
 
 validate_built_rpm() {
@@ -202,6 +202,7 @@ build_and_install() {
     local mode="$1" fedora="$2" arch="$3" version="$4" current expected
     local installed_epoch installed_version installed_release comparison
     local amd64_deb arm64_deb topdir rpm_file size size_human
+    local -a sources=() rpms=()
     local candidate_epoch candidate_version candidate_release
     [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
     current="$(installed_label)"
@@ -246,16 +247,15 @@ build_and_install() {
     topdir="$TEMP_DIR/rpmbuild"
     mkdir -p "$topdir"/{BUILD,BUILDROOT,RPMS,SOURCES,SPECS,SRPMS}
     mapfile -t sources < <(find "$TEMP_DIR/spec" -maxdepth 1 -type f -name 'claude-desktop-*-data.tar*' -print)
-    [[ "\${#sources[@]}" -eq 2 ]] || die "Universal SPEC generation did not produce exactly two architecture payloads."
-    install -m0644 "\${sources[@]}" "$topdir/SOURCES/"
+    [[ "${#sources[@]}" -eq 2 ]] || die "Universal SPEC generation did not produce exactly two architecture payloads."
+    install -m0644 "${sources[@]}" "$topdir/SOURCES/"
     install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
 
     step "Building the native Fedora RPM locally"
     timeout 1800s rpmbuild -bb --define "_topdir $topdir" "$topdir/SPECS/claude-desktop.spec"
-    local -a rpms=()
     mapfile -t rpms < <(find "$topdir/RPMS" -type f -name '*.rpm' -print)
-    [[ "\${#rpms[@]}" -eq 1 && -s "\${rpms[0]}" ]] || die "Expected exactly one native RPM from rpmbuild."
-    rpm_file="\${rpms[0]}"
+    [[ "${#rpms[@]}" -eq 1 && -s "${rpms[0]}" ]] || die "Expected exactly one native RPM from rpmbuild."
+    rpm_file="${rpms[0]}"
 
     step "Validating the locally built RPM and its Fedora dependencies"
     validate_built_rpm "$rpm_file" "$fedora" "$arch" "$version"
@@ -305,7 +305,7 @@ with_operation_lock() {
 
 main() {
     require_tools
-    case "\${1:-help}" in
+    case "${1:-help}" in
         install|update)
             [[ "$EUID" -eq 0 ]] || die "Run this command with sudo."
             with_operation_lock "$1"
@@ -316,6 +316,6 @@ main() {
     esac
 }
 
-if [[ "\${BASH_SOURCE[0]}" == "$0" ]]; then
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     main "$@"
 fi

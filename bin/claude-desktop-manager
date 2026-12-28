@@ -19,8 +19,8 @@ else
     LIBEXEC_DIR="/usr/libexec/claude-desktop-manager"
 fi
 
-log() { printf '[claude-desktop-manager] %s\n' "$*"; }
-step() { CURRENT_STEP="$*"; printf '\n==> %s\n' "$CURRENT_STEP"; }
+log() { printf '[claude-desktop-manager] %s\n' "$*" >&2; }
+step() { CURRENT_STEP="$*"; printf '\n==> %s\n' "$CURRENT_STEP" >&2; }
 die() { printf '\n[claude-desktop-manager] ERROR: %s\n' "$*" >&2; exit 1; }
 on_error() {
     local status=$?

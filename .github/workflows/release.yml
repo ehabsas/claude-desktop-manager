@@ -204,12 +204,12 @@ jobs:
       - name: Submit once and monitor all Fedora chroots
         run: |
           set -euo pipefail
-          docker run --rm \\
-            -e COPR_CONFIG \\
-            -e PACKAGE_VERSION \\
-            -e PACKAGE_RELEASE \\
-            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \\
-            -v "${GITHUB_WORKSPACE}/scripts/monitor-copr-build.sh:/usr/local/bin/monitor-copr-build.sh:ro" \\
+          docker run --rm \
+            -e COPR_CONFIG \
+            -e PACKAGE_VERSION \
+            -e PACKAGE_RELEASE \
+            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/scripts/monitor-copr-build.sh:/usr/local/bin/monitor-copr-build.sh:ro" \
             fedora:45 bash -euo pipefail -c '
               bash /usr/local/bin/monitor-copr-build.sh
             '

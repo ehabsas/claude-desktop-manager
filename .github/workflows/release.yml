@@ -235,7 +235,7 @@ jobs:
               [[ "$found" == true ]]
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
-CONTAINER_SCRIPT
+          CONTAINER_SCRIPT
 
   integration-build-aarch64:
     concurrency:
@@ -342,7 +342,7 @@ CONTAINER_SCRIPT
               [[ "$found" == true ]]
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
-CONTAINER_SCRIPT
+          CONTAINER_SCRIPT
 
   decide-copr-publish:
     concurrency:

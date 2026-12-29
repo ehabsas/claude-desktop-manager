@@ -126,6 +126,7 @@ dnf_versionlock_list_contains() {
     evr="${evr#"$PACKAGE_NAME"-}"
     if output="$(LC_ALL=C dnf versionlock list 2>&1)"; then
         if LC_ALL=C awk -v expected_name="$PACKAGE_NAME" -v expected_evr="$evr" -v expected_arch="$arch" '
+            BEGIN { sub(/^0:/, "", expected_evr) }
             function check_entry() {
                 if (package == expected_name && entry_evr == expected_evr \
                     && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {

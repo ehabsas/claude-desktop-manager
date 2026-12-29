@@ -124,6 +124,16 @@ jobs:
               echo "Installed application package: $installed"
               [[ "$installed" == claude-desktop\ *\ x86_64 ]]
               rpm -V claude-desktop
+              sandbox_path="/usr/lib/claude-desktop/chrome-sandbox"
+              test -f "$sandbox_path"
+              test "$(stat -c "%a %U %G" "$sandbox_path")" = "4755 root root"
+              rpm -q --dump claude-desktop | awk -v path="$sandbox_path" '
+                $1 == path {
+                  if ($5 != "0104755" || $6 != "root" || $7 != "root") exit 1
+                  found = 1
+                }
+                END { if (!found) exit 1 }
+              '
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '
@@ -161,6 +171,16 @@ jobs:
               echo "Installed application package: $installed"
               [[ "$installed" == claude-desktop\ *\ aarch64 ]]
               rpm -V claude-desktop
+              sandbox_path="/usr/lib/claude-desktop/chrome-sandbox"
+              test -f "$sandbox_path"
+              test "$(stat -c "%a %U %G" "$sandbox_path")" = "4755 root root"
+              rpm -q --dump claude-desktop | awk -v path="$sandbox_path" '
+                $1 == path {
+                  if ($5 != "0104755" || $6 != "root" || $7 != "root") exit 1
+                  found = 1
+                }
+                END { if (!found) exit 1 }
+              '
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '

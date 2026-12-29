@@ -90,6 +90,7 @@ def ensure_repository():
     if not REPO_DIR.exists() and backup.is_dir():
         os.replace(backup, REPO_DIR)
     safe_directory(REPO_DIR, 0o755)
+    cleanup_interrupted_publications()
     safe_directory(GPG_HOME, 0o700)
     safe_directory(PUBLIC_KEY.parent, 0o755)
     safe_directory(REPO_CONFIG.parent, 0o755)
@@ -128,6 +129,31 @@ def ensure_repository():
     )
     atomic_write(REPO_CONFIG, config, 0o644)
     return fingerprint
+
+
+def cleanup_interrupted_publications():
+    """Remove abandoned staging data and discard backups after a completed swap."""
+    backup = CACHE_DIR / ".builds.previous"
+    if backup.is_symlink():
+        raise RuntimeError(f"Unsafe repository backup path: {backup}")
+    if backup.exists():
+        if not backup.is_dir():
+            raise RuntimeError(f"Unsafe repository backup path: {backup}")
+        if REPO_DIR.exists():
+            shutil.rmtree(backup)
+        else:
+            os.replace(backup, REPO_DIR)
+
+    for staging in CACHE_DIR.glob(".builds.new.*"):
+        if staging.is_symlink() or not staging.is_dir():
+            raise RuntimeError(f"Unsafe repository staging path: {staging}")
+        shutil.rmtree(staging)
+
+
+def copy_package(source, destination):
+    """Copy an RPM into the public repository with readable file permissions."""
+    shutil.copy2(source, destination)
+    os.chmod(destination, 0o644)
 
 
 def package_info(path):
@@ -187,7 +213,7 @@ def publish(source):
     backup = CACHE_DIR / ".builds.previous"
     try:
         for item in candidates:
-            shutil.copy2(item[4], staging / item[4].name)
+            copy_package(item[4], staging / item[4].name)
         run(["createrepo_c", "--database", staging])
         repomd = staging / "repodata" / "repomd.xml"
         if not repomd.is_file() or repomd.stat().st_size == 0:

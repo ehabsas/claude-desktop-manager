@@ -19,7 +19,7 @@ cat > "$temporary/bin/copr-cli" <<'STUB'
 exit 0
 STUB
 chmod +x "$temporary/bin/"*
-for response in '{"status":"ok"}' '{"builds":{}}' '{"builds":null}' 'not-json'; do
+for response in '{"status":"ok"}' '{"builds":{}}' '{"builds":null}' '{"items":{}}' 'not-json'; do
     marker="$temporary/submitted"
     rm -f "$marker"
     if PATH="$temporary/bin:$PATH" \
@@ -38,4 +38,25 @@ for response in '{"status":"ok"}' '{"builds":{}}' '{"builds":null}' 'not-json'; 
         exit 1
     fi
 done
-echo "COPR build-list malformed-response tests passed."
+
+marker="$temporary/submitted"
+rm -f "$marker"
+response='{"items":[{"id":123456,"state":"failed","source_package":{"name":"claude-desktop-manager","version":"1.0.0-11"}}],"meta":{"limit":100,"offset":0}}'
+if PATH="$temporary/bin:$PATH" \
+    HOME="$temporary/home" \
+    COPR_CONFIG='[copr-cli]' \
+    PACKAGE_VERSION='1.0.0' \
+    PACKAGE_RELEASE='11' \
+    COPR_TEST_RESPONSE="$response" \
+    COPR_SUBMISSION_MARKER="$marker" \
+    bash "$monitor" >"$temporary/output" 2>&1; then
+    echo "Expected an existing failed COPR build to stop publication." >&2
+    exit 1
+fi
+grep -Fq "Existing COPR build 123456 ended as failed" "$temporary/output"
+if [[ -e "$marker" ]]; then
+    echo "Existing COPR build triggered a duplicate submission." >&2
+    exit 1
+fi
+
+echo "COPR build-list API response tests passed."

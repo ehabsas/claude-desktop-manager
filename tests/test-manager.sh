@@ -132,4 +132,79 @@ else
     assert_eq "$status" "2" "preserves downgrade protection when a local candidate exists"
 fi
 
+# Regression tests for fail-closed install/update build and publish handling.
+failure_libexec="$tmp/failure-libexec"
+mkdir -p "$failure_libexec"
+cat > "$failure_libexec/local-repo.py" <<'PY'
+import os
+import sys
+if sys.argv[1] == "contains":
+    raise SystemExit(1)
+if sys.argv[1] == "publish":
+    raise SystemExit(int(os.environ.get("TEST_PUBLISH_STATUS", "0")))
+raise SystemExit(99)
+PY
+LIBEXEC_DIR="$failure_libexec"
+export LIBEXEC_DIR
+WORK_DIR="$tmp/failure-cache"
+mkdir -p "$WORK_DIR"
+TEMP_DIR=""
+platform() { printf '45 x86_64\n'; }
+validate_cache_dir() { :; }
+create_workspace() { TEMP_DIR="$tmp/failure-work"; mkdir -p "$TEMP_DIR"; }
+load_upstream_metadata() { printf '1.2.3\n'; }
+installed_label() { return 0; }
+rpm_evr_for_upstream() { printf '0 1.2.3 1.1.fc45\n'; }
+ensure_build_dependencies() { :; }
+total_download_size() { printf '1024\n'; }
+numfmt() { printf '1KiB\n'; }
+python3() {
+    case "$1" in
+        "$LIBEXEC_DIR/fetch_deb.py")
+            mkdir -p "$7"
+            printf 'deb\n' > "$7/claude-desktop_1.2.3_amd64.deb"
+            ;;
+        "$LIBEXEC_DIR/deb2rpm.py")
+            mkdir -p "$8"
+            printf 'Source0: payload.tar.gz\n' > "$8/claude-desktop.spec"
+            printf 'payload\n' > "$8/payload.tar.gz"
+            ;;
+        "$LIBEXEC_DIR/local-repo.py")
+            if [[ "$2" == publish ]]; then
+                return "${TEST_PUBLISH_STATUS:-0}"
+            fi
+            return 1
+            ;;
+        *) fail "unexpected python3 invocation: $*" ;;
+    esac
+}
+prepare_rpmbuild_workspace() {
+    mkdir -p "$1/RPMS" "$1/SPECS" "$1/SOURCES"
+}
+run_unprivileged_rpmbuild() {
+    printf 'fake rpm\n' > "$1/RPMS/claude-desktop.rpm"
+}
+VALIDATE_STATUS=23
+validate_built_rpm() { return "$VALIDATE_STATUS"; }
+DNF_CALLED=""
+dnf() { DNF_CALLED=yes; return 0; }
+if install_or_update install false >/dev/null 2>&1; then
+    fail "install propagates RPM validation failure"
+else
+    status=$?
+    assert_eq "$status" "23" "install returns the RPM validation failure status"
+fi
+assert_eq "$DNF_CALLED" "" "DNF is not called after RPM validation fails"
+
+VALIDATE_STATUS=0
+TEST_PUBLISH_STATUS=19
+export TEST_PUBLISH_STATUS
+if install_or_update install false >/dev/null 2>&1; then
+    fail "install propagates local repository publish failure"
+else
+    status=$?
+    assert_eq "$status" "19" "install returns the local repository publish failure status"
+fi
+assert_eq "$DNF_CALLED" "" "DNF is not called after local repository publishing fails"
+
 printf '\nAll Claude Desktop Manager shell tests passed.\n'

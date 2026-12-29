@@ -157,19 +157,19 @@ if [[ "$EUID" -eq 0 ]]; then
         fi
     }
     set_rollback_exclusion 0 1.2.3 1.fc45 x86_64 >/dev/null
-    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-1.2.3-1.fc45.x86_64" "adds an exact DNF version exclusion"
+    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-0:1.2.3-1.fc45.x86_64" "adds an exact DNF version exclusion"
     read_rollback_exclusion
     assert_eq "$ROLLBACK_EXCLUSION_OWNED" "true" "records ownership of a new DNF exclusion"
     clear_rollback_exclusion >/dev/null
     assert_eq "${#DNF_LOCKS[@]}" "0" "clears only the Manager-owned DNF exclusion"
     [[ ! -e "$WORK_DIR/rollback-exclusion" ]] || fail "removes rollback state after clearing"
 
-    DNF_LOCKS=("claude-desktop-1.2.3-1.fc45.x86_64")
+    DNF_LOCKS=("claude-desktop-0:1.2.3-1.fc45.x86_64")
     set_rollback_exclusion 0 1.2.3 1.fc45 x86_64 >/dev/null
     read_rollback_exclusion
     assert_eq "$ROLLBACK_EXCLUSION_OWNED" "false" "records a pre-existing user-owned DNF exclusion"
     clear_rollback_exclusion >/dev/null
-    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-1.2.3-1.fc45.x86_64" "preserves a pre-existing user-owned DNF exclusion"
+    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-0:1.2.3-1.fc45.x86_64" "preserves a pre-existing user-owned DNF exclusion"
 
     source "$SCRIPT_DIR/packaging/claude-desktop-manager.bash-completion"
     COMP_WORDS=(claude-desktop-manager re)

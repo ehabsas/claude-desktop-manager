@@ -137,11 +137,7 @@ jobs:
               test -f /usr/share/bash-completion/completions/claude-desktop-manager
               dnf versionlock --help >/dev/null
               read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}" claude-desktop)
-              if [[ "$app_epoch" == 0 ]]; then
-                versionlock_spec="claude-desktop-$app_version-$app_release.$app_arch"
-              else
-                versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
-              fi
+              versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
               dnf versionlock list | grep -Fq "$versionlock_spec"
               dnf -y versionlock delete "$versionlock_spec"
@@ -214,11 +210,7 @@ jobs:
               test -f /usr/share/bash-completion/completions/claude-desktop-manager
               dnf versionlock --help >/dev/null
               read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}" claude-desktop)
-              if [[ "$app_epoch" == 0 ]]; then
-                versionlock_spec="claude-desktop-$app_version-$app_release.$app_arch"
-              else
-                versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
-              fi
+              versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
               dnf versionlock list | grep -Fq "$versionlock_spec"
               dnf -y versionlock delete "$versionlock_spec"

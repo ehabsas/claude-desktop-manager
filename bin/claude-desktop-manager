@@ -116,11 +116,7 @@ read_rollback_exclusion() {
 
 rollback_exclusion_spec() {
     local epoch="$1" version="$2" release="$3" arch="$4"
-    if [[ "$epoch" == 0 ]]; then
-        printf '%s-%s-%s.%s\n' "$PACKAGE_NAME" "$version" "$release" "$arch"
-    else
-        printf '%s-%s:%s-%s.%s\n' "$PACKAGE_NAME" "$epoch" "$version" "$release" "$arch"
-    fi
+    printf '%s-%s:%s-%s.%s\n' "$PACKAGE_NAME" "$epoch" "$version" "$release" "$arch"
 }
 
 dnf_versionlock_list_contains() {
@@ -231,6 +227,7 @@ show_rollback_exclusion() {
     fi
     spec="$(rollback_exclusion_spec "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE" "$ROLLBACK_EXCLUSION_ARCH")"
     printf 'Rollback-excluded version: %s\n' "$spec"
+    printf 'Architecture: %s\n' "$ROLLBACK_EXCLUSION_ARCH"
     if dnf_versionlock_list_contains "$spec"; then
         printf 'DNF versionlock: active\n'
     else

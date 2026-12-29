@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
+# shellcheck shell=bash
 # Bash completion for claude-desktop-manager.
 
 _claude_desktop_manager_completions() {

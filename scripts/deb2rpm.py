@@ -4,6 +4,7 @@
 """Convert Anthropic's official Claude Desktop DEB into an RPM SPEC."""
 
 import argparse
+import copy
 import gzip
 import io
 import posixpath
@@ -28,6 +29,18 @@ ARCHIVE_PROCESSING_TIMEOUT_SECONDS = 300
 ARCHIVE_READ_CHUNK_SIZE = 1024 * 1024
 MAX_CHANGELOG_SIZE = 4 * 1024 * 1024
 CHANGELOG_TIMEOUT_SECONDS = 30
+
+DESKTOP_INTEGRATION_FILES = {
+    "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.search-provider.ini":
+        "usr/share/gnome-shell/search-providers/com.anthropic.Claude.search-provider.ini",
+    "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.SearchProvider.service":
+        "usr/share/dbus-1/services/com.anthropic.Claude.SearchProvider.service",
+    "usr/lib/claude-desktop/resources/linux-mime/com.anthropic.Claude.xml":
+        "usr/share/mime/packages/com.anthropic.Claude.xml",
+}
+MAX_DESKTOP_INTEGRATION_FILE_SIZE = 64 * 1024
+CHROME_SANDBOX_PATH = "usr/lib/claude-desktop/chrome-sandbox"
+
 
 ARCHIVE_DECOMPRESSORS = {
     ".tar.zst": ("zstd", "-q", "-d", "-c"),
@@ -321,9 +334,10 @@ def archive_listing_name(member):
     return member.name.rstrip("/") + "/" if member.isdir() else member.name
 
 
-def validate_decompressed_archive(decompressed, deadline):
-    """Validate a bounded, uncompressed tar stream using compact member records."""
+def validate_decompressed_archive(decompressed, deadline, *, require_chrome_sandbox=False):
+    """Validate a bounded tar stream and the privileged Chromium sandbox helper."""
     members = []
+    chrome_sandbox_found = False
     decompressed.seek(0)
     with tarfile.open(
         fileobj=DeadlineReader(
@@ -344,6 +358,13 @@ def validate_decompressed_archive(decompressed, deadline):
                     f"DEB data archive exceeds the {MAX_ARCHIVE_MEMBERS}-member limit"
                 )
             validate_tar_member(member)
+            normalized_name = member.name.removeprefix("./").rstrip("/")
+            if normalized_name == CHROME_SANDBOX_PATH:
+                if not member.isfile():
+                    raise RuntimeError("Claude Desktop chrome-sandbox must be a regular file")
+                if (member.mode & 0o4755) != 0o4755:
+                    raise RuntimeError("Claude Desktop chrome-sandbox must have mode 4755")
+                chrome_sandbox_found = True
             members.append(
                 ArchiveMember(
                     member.name,
@@ -355,6 +376,8 @@ def validate_decompressed_archive(decompressed, deadline):
                 )
             )
     validate_archive_members(members, deadline=deadline)
+    if require_chrome_sandbox and not chrome_sandbox_found:
+        raise RuntimeError("DEB payload is missing the required chrome-sandbox helper")
     return [archive_listing_name(member) for member in members]
 
 
@@ -377,11 +400,39 @@ def is_critical_payload_member(member, normalized):
     return any(normalized == root or normalized.startswith(root + "/") for root in critical_roots)
 
 
-def filter_data_archive(source, destination):
+def desktop_integration_targets(archive_listing, *, required=False):
+    """Map upstream integration resources to their system registration paths."""
+    available = {
+        name.removeprefix("./").rstrip("/")
+        for name in archive_listing
+    }
+    targets = {}
+    missing = []
+    for source, target in DESKTOP_INTEGRATION_FILES.items():
+        if source not in available:
+            missing.append(source)
+            continue
+        if target in available:
+            raise RuntimeError(
+                f"DEB payload already contains generated desktop integration path: {target}"
+            )
+        targets[source] = target
+    if required and missing:
+        raise RuntimeError(
+            "DEB payload is missing required desktop integration resources: "
+            + ", ".join(missing)
+        )
+    return targets
+
+
+def filter_data_archive(
+    source, destination, *, require_desktop_integration=False, require_chrome_sandbox=False
+):
     """Repack the bounded, validated DEB payload without RPM-unsafe filenames."""
     destination = Path(destination)
     deadline = time.monotonic() + ARCHIVE_PROCESSING_TIMEOUT_SECONDS
     skipped = []
+    integration_targets = {}
 
     def copy_members(archive, output):
         for member in archive:
@@ -404,23 +455,52 @@ def filter_data_archive(source, destination):
                 payload = archive.extractfile(member)
                 if payload is None:
                     raise RuntimeError(f"Could not read regular DEB archive member: {member.name}")
-                with payload:
-                    output.addfile(
-                        member,
-                        DeadlineReader(
+                normalized = member.name.removeprefix("./").rstrip("/")
+                if normalized in integration_targets:
+                    with payload:
+                        content = read_limited_stream(
                             payload,
+                            MAX_DESKTOP_INTEGRATION_FILE_SIZE,
                             deadline,
                             ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
-                            "DEB data archive filtering",
-                        ),
-                    )
+                            "Desktop integration resource",
+                        )
+                    output.addfile(member, io.BytesIO(content))
+                    generated = copy.copy(member)
+                    generated.name = integration_targets[normalized]
+                    generated.mode = 0o644
+                    generated.uid = 0
+                    generated.gid = 0
+                    generated.uname = "root"
+                    generated.gname = "root"
+                    generated.type = tarfile.REGTYPE
+                    generated.linkname = ""
+                    generated.size = len(content)
+                    generated.pax_headers = {}
+                    output.addfile(generated, io.BytesIO(content))
+                else:
+                    with payload:
+                        output.addfile(
+                            member,
+                            DeadlineReader(
+                                payload,
+                                deadline,
+                                ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+                                "DEB data archive filtering",
+                            ),
+                        )
             else:
                 output.addfile(member, None)
 
     try:
         with tempfile.TemporaryFile() as decompressed:
             decompress_data_archive(source, decompressed, deadline=deadline)
-            validate_decompressed_archive(decompressed, deadline)
+            original_listing = validate_decompressed_archive(
+                decompressed, deadline, require_chrome_sandbox=require_chrome_sandbox
+            )
+            integration_targets = desktop_integration_targets(
+                original_listing, required=require_desktop_integration
+            )
             decompressed.seek(0)
             with tarfile.open(
                 fileobj=DeadlineReader(
@@ -456,7 +536,10 @@ def rpm_file_entries(archive_listing, package_name):
         normalized_name = name.removeprefix("./").rstrip("/")
         if is_dir and package_name not in normalized_name.split("/"):
             continue
-        entries.append(("%dir " if is_dir else "") + path)
+        if normalized_name == CHROME_SANDBOX_PATH:
+            entries.append("%attr(4755,root,root) " + path)
+        else:
+            entries.append(("%dir " if is_dir else "") + path)
     return sorted(set(entries))
 
 
@@ -852,7 +935,12 @@ def main():
     if not data_archive.name.endswith(ARCHIVE_SUFFIXES):
         raise RuntimeError(f"Unsupported data archive format: {data_archive.name}")
     filtered_archive = out / "claude-desktop-data.tar.gz"
-    listing = filter_data_archive(data_archive, filtered_archive)
+    listing = filter_data_archive(
+        data_archive,
+        filtered_archive,
+        require_desktop_integration=True,
+        require_chrome_sandbox=True,
+    )
     data_archive.unlink()
     data_archive = filtered_archive
     archive_name = data_archive.name
@@ -882,6 +970,8 @@ ExclusiveArch:  {rpm_arch}
 Source0:        {archive_name}
 {dependency_lines}
 AutoReqProv:    yes
+Requires(post): shared-mime-info
+Requires(postun): shared-mime-info
 
 %description
 {long_description}
@@ -893,6 +983,12 @@ AutoReqProv:    yes
 %install
 mkdir -p %{{buildroot}}
 {extract}
+
+%post
+/usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || :
+
+%postun
+/usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || :
 
 %files
 """ + "\n".join(sorted(set(files))) + f"""

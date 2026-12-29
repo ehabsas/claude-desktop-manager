@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.0.0
-Release:        11%{?dist}
+Release:        13%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -12,6 +12,7 @@ BuildRequires:  systemd-rpm-macros
 Requires:       bash
 Requires:       ca-certificates
 Requires:       coreutils
+Requires:       createrepo_c
 Requires:       dnf
 Requires:       dpkg
 Requires:       findutils
@@ -20,6 +21,8 @@ Requires:       jq
 Requires:       python3
 Requires:       python3-rpm
 Requires:       rpm
+Requires:       rpm-build
+Requires:       rpm-sign
 Requires:       systemd
 Requires:       util-linux
 
@@ -32,10 +35,12 @@ Source5:        LICENSE
 Source6:        fetch_deb.py
 Source7:        deb2rpm.py
 Source8:        validate-rpm.sh
+Source9:        local-repo.py
 
 %description
 Downloads Claude Desktop from Anthropic's official signed APT repository,
-builds a native Fedora RPM locally, and installs it through DNF.
+builds and signs a native Fedora RPM locally, publishes it to a per-device
+local DNF repository, and installs it through DNF.
 
 %prep
 %autosetup -c -T
@@ -52,6 +57,7 @@ install -Dpm0644 %{SOURCE5} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -Dpm0644 %{SOURCE6} %{buildroot}%{_libexecdir}/%{name}/fetch_deb.py
 install -Dpm0644 %{SOURCE7} %{buildroot}%{_libexecdir}/%{name}/deb2rpm.py
 install -Dpm0755 %{SOURCE8} %{buildroot}%{_libexecdir}/%{name}/validate-rpm.sh
+install -Dpm0644 %{SOURCE9} %{buildroot}%{_libexecdir}/%{name}/local-repo.py
 install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 
 %post
@@ -75,9 +81,19 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %{_libexecdir}/%{name}/fetch_deb.py
 %{_libexecdir}/%{name}/deb2rpm.py
 %{_libexecdir}/%{name}/validate-rpm.sh
+%{_libexecdir}/%{name}/local-repo.py
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-13
+- Add a signed per-device local DNF repository retaining the two newest Claude RPMs.
+- Add build, repo, rollback, and optional confirmation commands.
+- Publish signed RPMs and install/update through the local repository.
+
+* Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-12
+- Run the untrusted application RPM build as an unprivileged account.
+- Avoid externally killing DNF transactions during dependency installation or package installation.
+
 * Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-11
 - Remove the unused multi-architecture SPEC generator from the packaged scripts.
 - Fail closed when the COPR build-list API response is malformed.

@@ -201,10 +201,15 @@ class ArchiveResourceLimitTests(unittest.TestCase):
 
 
 class MainWorkflowConcurrencyTests(unittest.TestCase):
-    def test_main_pushes_have_independent_non_cancellable_workflows(self):
+    def test_validation_jobs_cancel_superseded_runs_without_interrupting_copr_monitor(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
-        self.assertIn("github.ref == 'refs/heads/main' && github.sha", workflow)
-        self.assertIn("cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}", workflow)
+        self.assertIn("group: claude-desktop-manager-${{ github.ref }}-build", workflow)
+        self.assertIn("group: claude-desktop-manager-${{ github.ref }}-integration-x86_64", workflow)
+        self.assertIn("group: claude-desktop-manager-${{ github.ref }}-integration-aarch64", workflow)
+        self.assertIn("group: claude-desktop-manager-${{ github.ref }}-publish-decision", workflow)
+        self.assertEqual(workflow.count("cancel-in-progress: true"), 4)
+        copr_job = workflow.split("  publish-copr:", 1)[1]
+        self.assertNotIn("concurrency:", copr_job)
 
 
 if __name__ == "__main__":

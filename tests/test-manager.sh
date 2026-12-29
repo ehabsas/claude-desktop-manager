@@ -21,6 +21,23 @@ assert_eq "$(rpm_evr_for_upstream '1.2.3-1' 45)" "0 1.2.3 1.1.fc45" "converts De
 assert_eq "$(deb_arch_for_rpm x86_64)" "amd64" "maps x86_64 to Anthropic amd64"
 assert_eq "$(deb_arch_for_rpm aarch64)" "arm64" "maps aarch64 to Anthropic arm64"
 assert_eq "$(rpm_evr_for_upstream '2:1.2.3-4' 44)" "2 1.2.3 4.1.fc44" "preserves Debian epoch and revision"
+
+if [[ "$EUID" -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
+    build_tmp="$(mktemp -d)"
+    chmod 0711 "$build_tmp"
+    build_topdir="$build_tmp/rpmbuild"
+    prepare_rpmbuild_workspace "$build_topdir"
+    assert_eq "$(stat -c '%u' "$build_topdir")" "$(id -u nobody)" "RPM build tree is owned by the unprivileged account"
+    assert_eq "$(runuser -u nobody -- env HOME="$build_topdir/HOME" TMPDIR="$build_topdir/tmp" id -u)" \
+        "$(id -u nobody)" "build commands can execute as the unprivileged account"
+    rm -rf -- "$build_tmp"
+fi
+
+if grep -Eq 'timeout[[:space:]]+[0-9]+s[[:space:]]+dnf' "$SCRIPT_DIR/bin/claude-desktop-manager"; then
+    fail "DNF transactions must not be externally killed"
+else
+    pass "DNF transactions are not wrapped in an external kill timeout"
+fi
 assert_eq "$(rpm_label_compare 0 1.10 1 0 1.9 99)" "1" "RPM comparison handles numeric version segments"
 assert_eq "$(rpm_label_compare 0 1.2 2 0 1.2 1)" "1" "RPM comparison includes release"
 assert_eq "$(rpm_label_compare 1 1.0 1 0 99.0 99)" "1" "RPM comparison includes epoch"
@@ -62,12 +79,20 @@ fi
 
 if [[ "$EUID" -eq 0 ]]; then
     require_tools() { :; }
-    with_operation_lock() { DISPATCHED_MODE="$1"; }
+    with_operation_lock() { DISPATCHED_MODE="$1"; DISPATCHED_CONFIRM="$2"; }
     DISPATCHED_MODE=""
-    main install
+    DISPATCHED_CONFIRM=""
+    main install --confirm
     assert_eq "$DISPATCHED_MODE" "install" "CLI dispatch routes install"
+    assert_eq "$DISPATCHED_CONFIRM" "true" "install --confirm enables confirmation"
     main update
     assert_eq "$DISPATCHED_MODE" "update" "CLI dispatch routes update"
+    assert_eq "$DISPATCHED_CONFIRM" "false" "update is non-interactive by default"
+    main build
+    assert_eq "$DISPATCHED_MODE" "build" "CLI dispatch routes build"
+    main rollback --confirm
+    assert_eq "$DISPATCHED_MODE" "rollback" "CLI dispatch routes rollback"
+    assert_eq "$DISPATCHED_CONFIRM" "true" "rollback --confirm enables confirmation"
     ensure_lock_file() { fail "check must not acquire the operation lock"; }
     show_status() { CHECK_CALLED=yes; }
     CHECK_CALLED=""

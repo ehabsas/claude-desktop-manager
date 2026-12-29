@@ -142,7 +142,15 @@ if [[ "$EUID" -eq 0 ]]; then
     DNF_LOCKS=()
     dnf() {
         if [[ "$1 $2" == "versionlock list" ]]; then
-            printf '%s\n' "${DNF_LOCKS[@]}"
+            local entry package_spec entry_arch entry_evr
+            for entry in "${DNF_LOCKS[@]}"; do
+                [[ "$entry" == "$PACKAGE_NAME"-* ]] || continue
+                package_spec="${entry#"$PACKAGE_NAME"-}"
+                entry_arch="${package_spec##*.}"
+                entry_evr="${package_spec%.$entry_arch}"
+                printf 'Package name: %s\nevr != %s\narch = %s\n\n' \
+                    "$PACKAGE_NAME" "$entry_evr" "$entry_arch"
+            done
         elif [[ "$1 $2 $3" == "-y versionlock exclude" ]]; then
             DNF_LOCKS+=("$4")
         elif [[ "$1 $2 $3" == "-y versionlock delete" ]]; then

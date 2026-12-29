@@ -120,10 +120,46 @@ rollback_exclusion_spec() {
 }
 
 dnf_versionlock_list_contains() {
-    local spec="$1" wildcard_spec output status
-    wildcard_spec="${spec%.*}.*"
-    if output="$(dnf versionlock list 2>&1)"; then
-        grep -Fq -- "$spec" <<< "$output" || grep -Fq -- "$wildcard_spec" <<< "$output"
+    local spec="$1" arch evr output status
+    arch="${spec##*.}"
+    evr="${spec%.$arch}"
+    evr="${evr#"$PACKAGE_NAME"-}"
+    if output="$(LC_ALL=C dnf versionlock list 2>&1)"; then
+        if LC_ALL=C awk -v expected_name="$PACKAGE_NAME" -v expected_evr="$evr" -v expected_arch="$arch" '
+            function check_entry() {
+                if (package == expected_name && entry_evr == expected_evr \
+                    && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {
+                    found = 1
+                }
+            }
+            /^Package name:[[:space:]]*/ {
+                check_entry()
+                package = $3
+                entry_evr = ""
+                entry_arch = ""
+                next
+            }
+            /^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/ {
+                entry_evr = $0
+                sub(/^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/, "", entry_evr)
+                next
+            }
+            /^[[:space:]]*arch[[:space:]]*=[[:space:]]*/ {
+                entry_arch = $0
+                sub(/^[[:space:]]*arch[[:space:]]*=[[:space:]]*/, "", entry_arch)
+                next
+            }
+            END {
+                check_entry()
+                exit !found
+            }
+        ' <<< "$output"; then
+            return 0
+        else
+            status=$?
+            [[ "$status" -eq 1 ]] && return 1
+            return "$status"
+        fi
     else
         status=$?
         printf '%s\n' "$output" >&2

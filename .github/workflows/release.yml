@@ -99,7 +99,9 @@ jobs:
     concurrency:
       group: claude-desktop-manager-${{ github.ref }}-integration-x86_64-${{ matrix.fedora }}
       cancel-in-progress: true
-    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci' || github.ref == 'refs/heads/fix/rollback-versionlock-bash-completion') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: >-
+      ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
+          ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci' || github.ref == 'refs/heads/fix/rollback-versionlock-bash-completion') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -140,7 +142,38 @@ jobs:
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
               versionlock_list="$(dnf versionlock list)"
-              grep -Fq "$versionlock_spec" <<< "$versionlock_list" || grep -Fq "${versionlock_spec%.*}.*" <<< "$versionlock_list"
+              if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
+                function check_entry() {
+                  if (package == expected_name && entry_evr == expected_evr \
+                      && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {
+                    found = 1
+                  }
+                }
+                /^Package name:[[:space:]]*/ {
+                  check_entry()
+                  package = $3
+                  entry_evr = ""
+                  entry_arch = ""
+                  next
+                }
+                /^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/ {
+                  entry_evr = $0
+                  sub(/^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/, "", entry_evr)
+                  next
+                }
+                /^[[:space:]]*arch[[:space:]]*=[[:space:]]*/ {
+                  entry_arch = $0
+                  sub(/^[[:space:]]*arch[[:space:]]*=[[:space:]]*/, "", entry_arch)
+                  next
+                }
+                END {
+                  check_entry()
+                  exit !found
+                }
+              ' <<< "$versionlock_list"; then
+                printf 'DNF5 versionlock did not report the expected exact exclusion:\n%s\n' "$versionlock_list" >&2
+                exit 1
+              fi
               dnf -y versionlock delete "$versionlock_spec"
               installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
               echo "Installed application package: $installed"
@@ -173,7 +206,9 @@ jobs:
     concurrency:
       group: claude-desktop-manager-${{ github.ref }}-integration-aarch64-${{ matrix.fedora }}
       cancel-in-progress: true
-    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci' || github.ref == 'refs/heads/fix/rollback-versionlock-bash-completion') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: >-
+      ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
+          ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci' || github.ref == 'refs/heads/fix/rollback-versionlock-bash-completion') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -214,7 +249,38 @@ jobs:
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
               versionlock_list="$(dnf versionlock list)"
-              grep -Fq "$versionlock_spec" <<< "$versionlock_list" || grep -Fq "${versionlock_spec%.*}.*" <<< "$versionlock_list"
+              if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
+                function check_entry() {
+                  if (package == expected_name && entry_evr == expected_evr \
+                      && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {
+                    found = 1
+                  }
+                }
+                /^Package name:[[:space:]]*/ {
+                  check_entry()
+                  package = $3
+                  entry_evr = ""
+                  entry_arch = ""
+                  next
+                }
+                /^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/ {
+                  entry_evr = $0
+                  sub(/^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/, "", entry_evr)
+                  next
+                }
+                /^[[:space:]]*arch[[:space:]]*=[[:space:]]*/ {
+                  entry_arch = $0
+                  sub(/^[[:space:]]*arch[[:space:]]*=[[:space:]]*/, "", entry_arch)
+                  next
+                }
+                END {
+                  check_entry()
+                  exit !found
+                }
+              ' <<< "$versionlock_list"; then
+                printf 'DNF5 versionlock did not report the expected exact exclusion:\n%s\n' "$versionlock_list" >&2
+                exit 1
+              fi
               dnf -y versionlock delete "$versionlock_spec"
               installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
               echo "Installed application package: $installed"

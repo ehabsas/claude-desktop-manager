@@ -178,6 +178,7 @@ jobs:
               versionlock_list="$(dnf versionlock list)"
               printf 'INFO: DNF versionlock list:\\n%s\\n' "$versionlock_list"
               if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
+                BEGIN { sub(/^0:/, "", expected_evr) }
                 function check_entry() {
                   if (package == expected_name && entry_evr == expected_evr \
                       && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {
@@ -285,6 +286,7 @@ jobs:
               dnf -y versionlock exclude "$versionlock_spec"
               versionlock_list="$(dnf versionlock list)"
               if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
+                BEGIN { sub(/^0:/, "", expected_evr) }
                 function check_entry() {
                   if (package == expected_name && entry_evr == expected_evr \
                       && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {

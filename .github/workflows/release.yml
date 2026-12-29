@@ -120,9 +120,9 @@ jobs:
           set -euo pipefail
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
           test "${#manager_rpms[@]}" -eq 1
-          docker run --rm \
+          docker run -i --rm \
             -v "${GITHUB_WORKSPACE}/dist:/dist" \
-            fedora:${{ matrix.fedora }} bash -euo pipefail -c '
+            fedora:${{ matrix.fedora }} bash -euo pipefail -s <<'CONTAINER_SCRIPT'
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
               test "${#manager_rpms[@]}" -eq 1
               dnf -y install "${manager_rpms[0]}"
@@ -235,7 +235,7 @@ jobs:
               [[ "$found" == true ]]
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
-            '
+CONTAINER_SCRIPT
 
   integration-build-aarch64:
     concurrency:
@@ -262,9 +262,9 @@ jobs:
           set -euo pipefail
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
           test "${#manager_rpms[@]}" -eq 1
-          docker run --platform linux/arm64 --rm \
+          docker run --platform linux/arm64 -i --rm \
             -v "${GITHUB_WORKSPACE}/dist:/dist" \
-            fedora:${{ matrix.fedora }} bash -euo pipefail -c '
+            fedora:${{ matrix.fedora }} bash -euo pipefail -s <<'CONTAINER_SCRIPT'
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
               test "${#manager_rpms[@]}" -eq 1
               dnf -y install "${manager_rpms[0]}"
@@ -342,7 +342,7 @@ jobs:
               [[ "$found" == true ]]
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
-            '
+CONTAINER_SCRIPT
 
   decide-copr-publish:
     concurrency:

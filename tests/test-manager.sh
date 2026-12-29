@@ -148,6 +148,7 @@ if [[ "$EUID" -eq 0 ]]; then
                 package_spec="${entry#"$PACKAGE_NAME"-}"
                 entry_arch="${package_spec##*.}"
                 entry_evr="${package_spec%.$entry_arch}"
+                entry_evr="${entry_evr#0:}"
                 printf 'Package name: %s\nevr != %s\narch = %s\n\n' \
                     "$PACKAGE_NAME" "$entry_evr" "$entry_arch"
             done

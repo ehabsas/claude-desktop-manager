@@ -172,11 +172,11 @@ if [[ "$EUID" -eq 0 ]]; then
     assert_eq "${DNF_LOCKS[0]}" "claude-desktop-1.2.3-1.fc45.x86_64" "preserves a pre-existing user-owned DNF exclusion"
 
     source "$SCRIPT_DIR/../packaging/claude-desktop-manager.bash-completion"
-    COMP_WORDS=(claude-desktop-manager ro)
+    COMP_WORDS=(claude-desktop-manager re)
     COMP_CWORD=1
     _claude_desktop_manager_completions
-    assert_eq "${COMPREPLY[*]}" "repo rollback" "Bash completion suggests matching commands"
-    COMP_WORDS=(claude-desktop-manager update --)
+    assert_eq "${COMPREPLY[*]}" "repo" "Bash completion suggests matching commands"
+    COMP_WORDS=(claude-desktop-manager update -)
     COMP_CWORD=2
     _claude_desktop_manager_completions
     assert_eq "${COMPREPLY[*]}" "--confirm --help -h" "Bash completion suggests command options"

@@ -19,6 +19,8 @@ from scripts.deb2rpm import (
     convert_debian_dependencies,
     control_fields,
     decompress_data_archive,
+    extract_ar_member,
+    extract_control_file,
     desktop_integration_targets,
     extract_changelog,
     filter_data_archive,
@@ -42,6 +44,70 @@ class DebianMetadataTests(unittest.TestCase):
         )
         self.assertEqual(fields["Package"], "claude-desktop")
         self.assertEqual(fields["Description"], "Claude Desktop\nA desktop application")
+
+    def test_control_archive_member_extraction_enforces_size_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deb = root / "package.deb"
+            destination = root / "control.tar.gz"
+            deb.write_bytes(b"deb")
+
+            def oversized_member(_command, **kwargs):
+                kwargs["stdout"].write(b"12345")
+                return SimpleNamespace(returncode=0)
+
+            with patch("scripts.deb2rpm.MAX_CONTROL_ARCHIVE_SIZE", 4), \
+                 patch("scripts.deb2rpm.subprocess.run", side_effect=oversized_member):
+                with self.assertRaisesRegex(RuntimeError, "exceeds the 4-byte limit"):
+                    extract_ar_member(
+                        deb, "control.tar.gz", destination, max_size=4,
+                        timeout_seconds=30, description="DEB control archive",
+                    )
+            self.assertFalse(destination.exists())
+
+    def test_control_archive_member_extraction_enforces_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            deb = root / "package.deb"
+            destination = root / "control.tar.gz"
+            deb.write_bytes(b"deb")
+            with patch(
+                "scripts.deb2rpm.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(["ar", "p"], 30),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "30-second timeout"):
+                    extract_ar_member(
+                        deb, "control.tar.gz", destination, max_size=16,
+                        timeout_seconds=30, description="DEB control archive",
+                    )
+            self.assertFalse(destination.exists())
+
+    def test_control_file_extraction_enforces_output_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "control.tar.gz"
+            destination = Path(directory) / "control"
+
+            def oversized_control(_command, **kwargs):
+                kwargs["stdout"].write(b"12345")
+                return SimpleNamespace(returncode=0)
+
+            with patch("scripts.deb2rpm.MAX_CONTROL_FILE_SIZE", 4), \
+                 patch("scripts.deb2rpm.subprocess.run", side_effect=oversized_control):
+                with self.assertRaisesRegex(RuntimeError, "exceeds the 4-byte limit"):
+                    extract_control_file(archive, destination)
+            self.assertFalse(destination.exists())
+
+    def test_control_file_extraction_enforces_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "control.tar.gz"
+            destination = Path(directory) / "control"
+            with patch(
+                "scripts.deb2rpm.subprocess.run",
+                side_effect=subprocess.TimeoutExpired(["tar", "-xOf"], 30),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "30-second timeout"):
+                    extract_control_file(archive, destination)
+            self.assertFalse(destination.exists())
 
     def test_supported_debian_architectures_map_to_rpm_architectures(self):
         self.assertEqual(rpm_architecture("amd64"), "x86_64")

@@ -197,14 +197,25 @@ def publish(source):
     candidates.append(info)
     candidates.sort(key=functools.cmp_to_key(compare), reverse=True)
     keep = {item[4].name for item in candidates[:2]}
-    removed = False
-    for item in existing:
-        if item[4].name not in keep:
-            item[4].unlink()
-            removed = True
+    pruned = [item[4] for item in existing if item[4].name not in keep]
 
-    if removed:
-        run(["createrepo_c", "--database", REPO_DIR])
+    if pruned:
+        staging = Path(tempfile.mkdtemp(prefix=".claude-desktop-manager-prune-", dir=CACHE_DIR))
+        staged = []
+        try:
+            for path in pruned:
+                staged_path = staging / path.name
+                os.replace(path, staged_path)
+                staged.append((staged_path, path))
+            run(["createrepo_c", "--database", REPO_DIR])
+        except Exception:
+            for staged_path, original_path in reversed(staged):
+                if staged_path.exists():
+                    os.replace(staged_path, original_path)
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
 
     print(f"Published signed {info[1]}-{info[2]}.{info[3]} to {REPO_DIR}")
 

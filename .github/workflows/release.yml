@@ -95,7 +95,7 @@ jobs:
     concurrency:
       group: claude-desktop-manager-${{ github.ref }}-integration-x86_64
       cancel-in-progress: true
-    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 x86_64)
     needs: build
     runs-on: ubuntu-latest
@@ -162,7 +162,7 @@ jobs:
     concurrency:
       group: claude-desktop-manager-${{ github.ref }}-integration-aarch64
       cancel-in-progress: true
-    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 aarch64)
     needs: build
     runs-on: ubuntu-24.04-arm
@@ -286,6 +286,9 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   publish-copr:
+    concurrency:
+      group: claude-desktop-manager-copr-publish
+      cancel-in-progress: false
     name: Submit to COPR and monitor every chroot
     needs: [build, integration-build, integration-build-aarch64, decide-copr-publish]
     if: ${{ needs.decide-copr-publish.outputs.publish == 'true' }}

@@ -114,8 +114,16 @@ for ((attempt = 1; attempt <= 600; attempt++)); do
 
   chroots_json="$(jq -ce '
     if type == "array" then .
-    elif (.build_chroots | type) == "array" then .build_chroots
-    else error("missing build_chroots array")
+    elif type == "object" and (.build_chroots | type) == "array" then .build_chroots
+    elif type == "object" and (.items | type) == "array" then .items
+    else error("expected an array, build_chroots array, or items array")
+    end
+    | if any(.[]; type != "object"
+        or (.state | type) != "string"
+        or ((.chroot // .chrootname // .name) | type) != "string") then
+      error("build-chroot entry has an unexpected shape")
+    else
+      map(. + {"chroot": (.chroot // .chrootname // .name)})
     end
   ' <<< "$response")" || {
     echo "::error::Unexpected COPR build-chroot API response:"

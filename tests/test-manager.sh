@@ -100,4 +100,36 @@ if [[ "$EUID" -eq 0 ]]; then
     assert_eq "$CHECK_CALLED" "yes" "check does not require the privileged operation lock"
 fi
 
+# Reuse an already-published RPM for build/install instead of rebuilding it.
+reuse_libexec="$tmp/reuse-libexec"
+mkdir -p "$reuse_libexec"
+cat > "$reuse_libexec/local-repo.py" <<'PY'
+import sys
+if sys.argv[1:] != ["contains", "0", "1.2.3", "1.1.fc45", "x86_64"]:
+    raise SystemExit(1)
+PY
+LIBEXEC_DIR="$reuse_libexec"
+export LIBEXEC_DIR
+installed_label() { return 0; }
+rpm_evr_for_upstream() { printf '0 1.2.3 1.1.fc45\n'; }
+ensure_build_dependencies() { fail "existing local RPM must be reused without rebuilding"; }
+if build_and_publish build 45 x86_64 amd64 1.2.3 >/dev/null 2>&1; then
+    pass "repeated build reuses the already-published RPM"
+else
+    fail "repeated build should reuse the already-published RPM"
+fi
+if build_and_publish install 45 x86_64 amd64 1.2.3 >/dev/null 2>&1; then
+    pass "install reuses a previously built RPM when Claude is not installed"
+else
+    fail "install should reuse a previously built RPM"
+fi
+
+installed_label() { printf '0 9.9.9 1.fc45\n'; }
+if build_and_publish install 45 x86_64 amd64 1.2.3 >/dev/null 2>&1; then
+    fail "refuses to downgrade an installed newer package"
+else
+    status=$?
+    assert_eq "$status" "2" "preserves downgrade protection when a local candidate exists"
+fi
+
 printf '\nAll Claude Desktop Manager shell tests passed.\n'

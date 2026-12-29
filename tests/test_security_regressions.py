@@ -209,7 +209,8 @@ class MainWorkflowConcurrencyTests(unittest.TestCase):
         self.assertIn("group: claude-desktop-manager-${{ github.ref }}-publish-decision", workflow)
         self.assertEqual(workflow.count("cancel-in-progress: true"), 4)
         copr_job = workflow.split("  publish-copr:", 1)[1]
-        self.assertNotIn("concurrency:", copr_job)
+        self.assertIn("group: claude-desktop-manager-copr-publish", copr_job)
+        self.assertIn("cancel-in-progress: false", copr_job)
 
 
 if __name__ == "__main__":

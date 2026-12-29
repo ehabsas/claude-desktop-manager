@@ -71,6 +71,47 @@ class LocalRepositoryTests(unittest.TestCase):
             self.assertEqual(old_rpm.read_bytes(), b"old")
             self.assertFalse((repo / "new.rpm").exists())
 
+    def test_failed_metadata_refresh_after_pruning_restores_older_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "builds"
+            repo.mkdir()
+            old_rpms = []
+            for version in ("1.0", "2.0"):
+                path = repo / f"claude-{version}.rpm"
+                path.write_bytes(version.encode())
+                old_rpms.append(path)
+            source = root / "claude-3.0.rpm"
+            source.write_bytes(b"3.0")
+
+            def fake_package_info(path):
+                path = Path(path)
+                version = path.name.split("-")[1].removesuffix(".rpm")
+                return ("0", version, "1", "x86_64", path)
+
+            def createrepo(command):
+                if createrepo.call_count == 1:
+                    createrepo.call_count += 1
+                    raise subprocess.CalledProcessError(1, command)
+                createrepo.call_count += 1
+            createrepo.call_count = 0
+
+            with patch.object(local_repo, "REPO_DIR", repo), \
+                 patch.object(local_repo, "CACHE_DIR", root), \
+                 patch.object(local_repo, "ensure_repository", return_value="test-key"), \
+                 patch.object(local_repo, "package_info", side_effect=fake_package_info), \
+                 patch.object(local_repo, "sign_package"), \
+                 patch.object(local_repo, "verify_signature"), \
+                 patch.object(local_repo, "run", side_effect=createrepo):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    local_repo.publish(source)
+
+            self.assertTrue(all(path.is_file() for path in old_rpms))
+            self.assertTrue((repo / source.name).is_file())
+            self.assertEqual(sorted(path.name for path in repo.glob("*.rpm")),
+                             ["claude-1.0.rpm", "claude-2.0.rpm", "claude-3.0.rpm"])
+            self.assertEqual(list(root.glob(".claude-desktop-manager-prune-*")), [])
+
     def test_successful_publish_keeps_latest_two_and_refreshes_metadata_after_pruning(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -90,6 +131,7 @@ class LocalRepositoryTests(unittest.TestCase):
                 return ("0", version, "1", "x86_64", path)
 
             with patch.object(local_repo, "REPO_DIR", repo), \
+                 patch.object(local_repo, "CACHE_DIR", root), \
                  patch.object(local_repo, "ensure_repository", return_value="test-key"), \
                  patch.object(local_repo, "package_info", side_effect=fake_package_info), \
                  patch.object(local_repo, "sign_package"), \

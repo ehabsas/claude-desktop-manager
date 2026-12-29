@@ -131,17 +131,52 @@ jobs:
                 install -m0600 /dev/null /run/lock/claude-desktop-manager.lock
               fi
               chmod 0600 /run/lock/claude-desktop-manager.lock
-              claude-desktop-manager install
+              if claude-desktop-manager install; then
+                printf 'PASS: Manager install completed successfully.\\n'
+              else
+                status=$?
+                printf 'FAIL: Manager install returned exit code %s.\\n' "$status" >&2
+                exit "$status"
+              fi
+
+              printf 'CHECK: Build account exists.\\n'
               build_user_entry="$(getent passwd claude-desktop-build)"
+              printf 'INFO: Build account: %s\\n' "$build_user_entry"
               [[ -n "$build_user_entry" ]]
-              [[ "$(id -u claude-desktop-build)" -ne 0 ]]
-              [[ "$(cut -d: -f7 <<< "$build_user_entry")" == "/usr/sbin/nologin" ]]
+              printf 'PASS: Build account exists.\\n'
+
+              printf 'CHECK: Build account is non-root.\\n'
+              build_uid="$(id -u claude-desktop-build)"
+              printf 'INFO: Build account UID: %s\\n' "$build_uid"
+              [[ "$build_uid" -ne 0 ]]
+              printf 'PASS: Build account is non-root.\\n'
+
+              printf 'CHECK: Build account uses nologin shell.\\n'
+              build_shell="$(cut -d: -f7 <<< "$build_user_entry")"
+              printf 'INFO: Build account shell: %s\\n' "$build_shell"
+              [[ "$build_shell" == "/usr/sbin/nologin" ]]
+              printf 'PASS: Build account uses nologin shell.\\n'
+
+              printf 'CHECK: Bash completion file is installed.\\n'
               test -f /usr/share/bash-completion/completions/claude-desktop-manager
+              printf 'PASS: Bash completion file is installed.\\n'
+
+              printf 'CHECK: DNF versionlock command is available.\\n'
               dnf versionlock --help >/dev/null
+              printf 'PASS: DNF versionlock command is available.\\n'
+
+              printf 'CHECK: Installed Claude Desktop package metadata.\\n'
               read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}" claude-desktop)
+              printf 'INFO: Installed Claude Desktop: %s:%s-%s.%s\\n' "$app_epoch" "$app_version" "$app_release" "$app_arch"
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
+
+              printf 'CHECK: Add exact DNF versionlock exclusion.\\n'
               dnf -y versionlock exclude "$versionlock_spec"
+              printf 'PASS: DNF versionlock exclusion command succeeded.\\n'
+
+              printf 'CHECK: Read DNF versionlock list.\\n'
               versionlock_list="$(dnf versionlock list)"
+              printf 'INFO: DNF versionlock list:\\n%s\\n' "$versionlock_list"
               if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
                 function check_entry() {
                   if (package == expected_name && entry_evr == expected_evr \

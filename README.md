@@ -89,11 +89,11 @@ All build scripts are shipped inside the manager RPM under /usr/libexec/claude-d
 
 The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
 
-Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the unprivileged `nobody` account. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after the replacement repository metadata has been generated and validated. Install and update use this repository rather than installing an RPM by direct file path.
+Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the unprivileged `nobody` account. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update use this repository rather than installing an RPM by direct file path.
 
 ## Security notes
 
-- Installation and update require root; check is read-only and does not require root.
+- Build, install, update, and rollback require root; check and repo are read-only and do not require root.
 - Install, update, build, and rollback operations are serialized using a root-owned lock file with mode 0600.
 - The manager never downgrades an installed package during update; rollback is an explicit command.
 - The downloaded DEBs are authenticated using Anthropic's signed APT metadata and SHA-256 digests.

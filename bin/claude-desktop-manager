@@ -236,7 +236,7 @@ select_payload_archive() {
 validate_built_rpm() {
     local rpm_file="$1" fedora="$2" arch="$3" version="$4" expected actual
     local name epoch rpm_version_value rpm_release rpm_arch expected_epoch expected_version expected_release
-    expected="$(rpm_evr_for_upstream "$version" "$fedora")"
+    expected="$(rpm_evr_for_upstream "$version" "$fedora")" || return $?
     actual="$(rpm -qp --qf '%{NAME} %{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\n' "$rpm_file")" \
         || die "rpmbuild produced an invalid RPM."
     read -r name epoch rpm_version_value rpm_release rpm_arch <<< "$actual"
@@ -244,28 +244,31 @@ validate_built_rpm() {
     [[ "$name" == "$PACKAGE_NAME" && "$epoch" == "$expected_epoch" \
         && "$rpm_version_value" == "$expected_version" && "$rpm_release" == "$expected_release" \
         && "$rpm_arch" == "$arch" ]] || die "Built RPM metadata does not match the selected upstream version and host platform."
-    bash "$LIBEXEC_DIR/validate-rpm.sh" "$rpm_file" "$arch"
+    bash "$LIBEXEC_DIR/validate-rpm.sh" "$rpm_file" "$arch" || return $?
 }
 
 build_and_publish() {
     local mode="$1" fedora="$2" arch="$3" deb_arch="$4" version="$5" current expected
-    local installed_epoch installed_version installed_release comparison
+    local installed_epoch installed_version installed_release comparison contains_status
     local deb_file topdir rpm_file payload_archive size size_human
     local -a rpms=()
     local candidate_epoch candidate_version candidate_release
     [[ "$mode" == build || "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
     current=""
-    if [[ "$mode" != build ]]; then current="$(installed_label)"; fi
-    expected="$(rpm_evr_for_upstream "$version" "$fedora")"
+    if [[ "$mode" != build ]]; then current="$(installed_label)" || return $?; fi
+    expected="$(rpm_evr_for_upstream "$version" "$fedora")" || return $?
     read -r candidate_epoch candidate_version candidate_release <<< "$expected"
     if [[ -n "$current" ]]; then
         read -r installed_epoch installed_version installed_release <<< "$current"
         comparison="$(rpm_label_compare "$candidate_epoch" "$candidate_version" "$candidate_release" \
-            "$installed_epoch" "$installed_version" "$installed_release")"
+            "$installed_epoch" "$installed_version" "$installed_release")" || return $?
         if [[ "$comparison" -eq 0 ]]; then
             if python3 "$LIBEXEC_DIR/local-repo.py" contains "$candidate_epoch" "$candidate_version" "$candidate_release" "$arch"; then
                 log "Claude Desktop is already installed and present in the signed local repository."
                 return 2
+            else
+                contains_status=$?
+                [[ "$contains_status" -eq 1 ]] || return "$contains_status"
             fi
             log "The installed version is missing from the local repository; rebuilding it locally."
         elif [[ "$comparison" -lt 0 ]]; then
@@ -280,42 +283,45 @@ build_and_publish() {
     if python3 "$LIBEXEC_DIR/local-repo.py" contains "$candidate_epoch" "$candidate_version" "$candidate_release" "$arch"; then
         log "Claude Desktop $candidate_version-$candidate_release is already present in the signed local repository; reusing it."
         return 0
+    else
+        contains_status=$?
+        [[ "$contains_status" -eq 1 ]] || return "$contains_status"
     fi
 
-    ensure_build_dependencies
-    size="$(total_download_size "$deb_arch")"
-    size_human="$(numfmt --to=iec-i --suffix=B "$size")"
+    ensure_build_dependencies || return $?
+    size="$(total_download_size "$deb_arch")" || return $?
+    size_human="$(numfmt --to=iec-i --suffix=B "$size")" || return $?
     log "Downloading the official $deb_arch package ($size_human)."
 
-    mkdir -p "$TEMP_DIR/upstream/$deb_arch" "$TEMP_DIR/spec"
+    mkdir -p "$TEMP_DIR/upstream/$deb_arch" "$TEMP_DIR/spec" || return $?
     step "Downloading and verifying Anthropic's official $deb_arch DEB"
     python3 "$LIBEXEC_DIR/fetch_deb.py" --architecture "$deb_arch" --version "$version" \
-        --output-dir "$TEMP_DIR/upstream/$deb_arch"
-    deb_file="$(select_deb "$TEMP_DIR/upstream/$deb_arch")"
+        --output-dir "$TEMP_DIR/upstream/$deb_arch" || return $?
+    deb_file="$(select_deb "$TEMP_DIR/upstream/$deb_arch")" || return $?
 
     step "Generating the Fedora $fedora / $arch RPM SPEC"
     python3 "$LIBEXEC_DIR/deb2rpm.py" "$deb_file" --fedora-version "$fedora" \
-        --packaging-release "$PACKAGING_RELEASE" --output-dir "$TEMP_DIR/spec"
+        --packaging-release "$PACKAGING_RELEASE" --output-dir "$TEMP_DIR/spec" || return $?
 
     topdir="$TEMP_DIR/rpmbuild"
-    mkdir -p "$topdir"
-    install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$TEMP_DIR/claude-desktop.spec"
-    payload_archive="$(select_payload_archive "$TEMP_DIR/spec" "$TEMP_DIR/claude-desktop.spec")"
-    prepare_rpmbuild_workspace "$topdir"
-    install -m0644 "$TEMP_DIR/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec"
-    install -m0644 "$payload_archive" "$topdir/SOURCES/"
+    mkdir -p "$topdir" || return $?
+    install -m0644 "$TEMP_DIR/spec/claude-desktop.spec" "$TEMP_DIR/claude-desktop.spec" || return $?
+    payload_archive="$(select_payload_archive "$TEMP_DIR/spec" "$TEMP_DIR/claude-desktop.spec")" || return $?
+    prepare_rpmbuild_workspace "$topdir" || return $?
+    install -m0644 "$TEMP_DIR/claude-desktop.spec" "$topdir/SPECS/claude-desktop.spec" || return $?
+    install -m0644 "$payload_archive" "$topdir/SOURCES/" || return $?
 
     step "Building the native Fedora RPM as an unprivileged user"
-    run_unprivileged_rpmbuild "$topdir" "$topdir/SPECS/claude-desktop.spec"
+    run_unprivileged_rpmbuild "$topdir" "$topdir/SPECS/claude-desktop.spec" || return $?
     mapfile -t rpms < <(find "$topdir/RPMS" -type f -name '*.rpm' -print)
     [[ "${#rpms[@]}" -eq 1 && -s "${rpms[0]}" ]] || die "Expected exactly one native RPM from rpmbuild."
     rpm_file="${rpms[0]}"
 
     step "Validating the locally built RPM and its Fedora dependencies"
-    validate_built_rpm "$rpm_file" "$fedora" "$arch" "$version"
+    validate_built_rpm "$rpm_file" "$fedora" "$arch" "$version" || return $?
 
     step "Signing and publishing the validated RPM to the local DNF repository"
-    python3 "$LIBEXEC_DIR/local-repo.py" publish "$rpm_file"
+    python3 "$LIBEXEC_DIR/local-repo.py" publish "$rpm_file" || return $?
     log "Claude Desktop $version was built, signed, and published to the local repository."
 }
 

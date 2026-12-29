@@ -166,7 +166,7 @@ jobs:
               printf 'PASS: DNF versionlock command is available.\\n'
 
               printf 'CHECK: Installed Claude Desktop package metadata.\\n'
-              read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\\n" claude-desktop)
+              read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\n" claude-desktop)
               printf 'INFO: Installed Claude Desktop: %s:%s-%s.%s\\n' "$app_epoch" "$app_version" "$app_release" "$app_arch"
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
 
@@ -280,7 +280,7 @@ jobs:
               [[ "$(cut -d: -f7 <<< "$build_user_entry")" == "/usr/sbin/nologin" ]]
               test -f /usr/share/bash-completion/completions/claude-desktop-manager
               dnf versionlock --help >/dev/null
-              read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\\n" claude-desktop)
+              read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\n" claude-desktop)
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
               versionlock_list="$(dnf versionlock list)"

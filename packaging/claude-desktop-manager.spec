@@ -20,6 +20,7 @@ Requires:       jq
 Requires:       python3
 Requires:       python3-rpm
 Requires:       rpm
+Requires:       rpm-build
 Requires:       systemd
 Requires:       util-linux
 

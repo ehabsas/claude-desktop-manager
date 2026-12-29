@@ -131,6 +131,7 @@ class LocalRepositoryTests(unittest.TestCase):
                 return ("0", version, "1", "x86_64", path)
 
             with patch.object(local_repo, "REPO_DIR", repo), \
+                 patch.object(local_repo, "CACHE_DIR", root), \
                  patch.object(local_repo, "ensure_repository", return_value="test-key"), \
                  patch.object(local_repo, "package_info", side_effect=fake_package_info), \
                  patch.object(local_repo, "sign_package"), \

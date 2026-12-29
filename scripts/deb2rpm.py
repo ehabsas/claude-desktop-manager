@@ -917,7 +917,9 @@ def main():
     if not data_archive.name.endswith(ARCHIVE_SUFFIXES):
         raise RuntimeError(f"Unsupported data archive format: {data_archive.name}")
     filtered_archive = out / "claude-desktop-data.tar.gz"
-    listing = filter_data_archive(\n        data_archive, filtered_archive, require_desktop_integration=True\n    )
+    listing = filter_data_archive(
+        data_archive, filtered_archive, require_desktop_integration=True
+    )
     data_archive.unlink()
     data_archive = filtered_archive
     archive_name = data_archive.name

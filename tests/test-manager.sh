@@ -124,4 +124,12 @@ else
     fail "install should reuse a previously built RPM"
 fi
 
+installed_label() { printf '0 9.9.9 1.fc45\n'; }
+if build_and_publish install 45 x86_64 amd64 1.2.3 >/dev/null 2>&1; then
+    fail "refuses to downgrade an installed newer package"
+else
+    status=$?
+    assert_eq "$status" "2" "preserves downgrade protection when a local candidate exists"
+fi
+
 printf '\nAll Claude Desktop Manager shell tests passed.\n'

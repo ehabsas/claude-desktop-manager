@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
-Version:        1.0.0
-Release:        13%{?dist}
+Version:        1.1.0
+Release:        1%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -85,6 +85,11 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.1.0-1
+- Improve COPR build-list API compatibility and fail-closed validation.
+- Harden local repository publishing and retain the two newest successful Claude RPMs.
+- Add build, repo, rollback, and optional confirmation commands.
+
 * Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.0.0-13
 - Add a signed per-device local DNF repository retaining the two newest Claude RPMs.
 - Add build, repo, rollback, and optional confirmation commands.

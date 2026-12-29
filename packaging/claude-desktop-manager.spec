@@ -57,7 +57,6 @@ install -Dpm0644 %{SOURCE5} %{buildroot}%{_licensedir}/%{name}/LICENSE
 install -Dpm0644 %{SOURCE6} %{buildroot}%{_libexecdir}/%{name}/fetch_deb.py
 install -Dpm0644 %{SOURCE7} %{buildroot}%{_libexecdir}/%{name}/deb2rpm.py
 install -Dpm0755 %{SOURCE8} %{buildroot}%{_libexecdir}/%{name}/validate-rpm.sh
-%{_libexecdir}/%{name}/local-repo.py
 install -Dpm0644 %{SOURCE9} %{buildroot}%{_libexecdir}/%{name}/local-repo.py
 install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 
@@ -82,6 +81,7 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %{_libexecdir}/%{name}/fetch_deb.py
 %{_libexecdir}/%{name}/deb2rpm.py
 %{_libexecdir}/%{name}/validate-rpm.sh
+%{_libexecdir}/%{name}/local-repo.py
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog

@@ -23,6 +23,8 @@ Requires:       python3-rpm
 Requires:       rpm
 Requires:       rpm-build
 Requires:       rpm-sign
+Requires:       shadow-utils
+Requires:       bash-completion
 Requires:       systemd
 Requires:       util-linux
 
@@ -36,6 +38,7 @@ Source6:        fetch_deb.py
 Source7:        deb2rpm.py
 Source8:        validate-rpm.sh
 Source9:        local-repo.py
+Source10:       claude-desktop-manager.bash-completion
 
 %description
 Downloads Claude Desktop from Anthropic's official signed APT repository,
@@ -58,6 +61,7 @@ install -Dpm0644 %{SOURCE6} %{buildroot}%{_libexecdir}/%{name}/fetch_deb.py
 install -Dpm0644 %{SOURCE7} %{buildroot}%{_libexecdir}/%{name}/deb2rpm.py
 install -Dpm0755 %{SOURCE8} %{buildroot}%{_libexecdir}/%{name}/validate-rpm.sh
 install -Dpm0644 %{SOURCE9} %{buildroot}%{_libexecdir}/%{name}/local-repo.py
+install -Dpm0644 %{SOURCE10} %{buildroot}%{_datadir}/bash-completion/completions/claude-desktop-manager
 install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 
 %post
@@ -82,6 +86,7 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %{_libexecdir}/%{name}/deb2rpm.py
 %{_libexecdir}/%{name}/validate-rpm.sh
 %{_libexecdir}/%{name}/local-repo.py
+%{_datadir}/bash-completion/completions/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog

@@ -26,10 +26,22 @@ if [[ "$EUID" -eq 0 ]] && command -v runuser >/dev/null 2>&1; then
     build_tmp="$(mktemp -d)"
     chmod 0711 "$build_tmp"
     build_topdir="$build_tmp/rpmbuild"
+    ensure_build_user
     prepare_rpmbuild_workspace "$build_topdir"
-    assert_eq "$(stat -c '%u' "$build_topdir")" "$(id -u nobody)" "RPM build tree is owned by the unprivileged account"
-    assert_eq "$(runuser -u nobody -- env HOME="$build_topdir/HOME" TMPDIR="$build_topdir/tmp" id -u)" \
-        "$(id -u nobody)" "build commands can execute as the unprivileged account"
+    assert_eq "$(stat -c '%u' "$build_topdir")" "$(id -u "$BUILD_USER")" "RPM build tree is owned by the dedicated unprivileged account"
+    assert_eq "$(runuser -u "$BUILD_USER" -- env HOME="$build_topdir/HOME" TMPDIR="$build_topdir/tmp" id -u)" \
+        "$(id -u "$BUILD_USER")" "build commands can execute as the dedicated unprivileged account"
+    if (getent() {
+        if [[ "$1" == passwd ]]; then
+            printf '%s:x:0:0:unsafe:/:/usr/sbin/nologin\n' "$BUILD_USER"
+        else
+            printf '%s:x:0:\n' "$BUILD_USER"
+        fi
+    }; ensure_build_user) >/dev/null 2>&1; then
+        fail "rejects a build account with UID/GID zero"
+    else
+        pass "rejects a build account with UID/GID zero"
+    fi
     rm -rf -- "$build_tmp"
 fi
 
@@ -42,6 +54,7 @@ assert_eq "$(rpm_label_compare 0 1.10 1 0 1.9 99)" "1" "RPM comparison handles n
 assert_eq "$(rpm_label_compare 0 1.2 2 0 1.2 1)" "1" "RPM comparison includes release"
 assert_eq "$(rpm_label_compare 1 1.0 1 0 99.0 99)" "1" "RPM comparison includes epoch"
 assert_eq "$(rpm_label_compare 0 1.2 1 0 1.2 1)" "0" "RPM comparison detects equality"
+assert_eq "$(rollback_exclusion_spec 2 1.2.3 1.fc45 x86_64)" "claude-desktop-2:1.2.3-1.fc45.x86_64" "preserves a non-zero epoch in the DNF package spec"
 
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
@@ -93,11 +106,80 @@ if [[ "$EUID" -eq 0 ]]; then
     main rollback --confirm
     assert_eq "$DISPATCHED_MODE" "rollback" "CLI dispatch routes rollback"
     assert_eq "$DISPATCHED_CONFIRM" "true" "rollback --confirm enables confirmation"
+    main b
+    assert_eq "$DISPATCHED_MODE" "build" "CLI dispatch routes build alias"
+    main i
+    assert_eq "$DISPATCHED_MODE" "install" "CLI dispatch routes install alias"
+    main u
+    assert_eq "$DISPATCHED_MODE" "update" "CLI dispatch routes update alias"
+    main rb
+    assert_eq "$DISPATCHED_MODE" "rollback" "CLI dispatch routes rollback alias"
+    main ux
+    assert_eq "$DISPATCHED_MODE" "clear-exclusion" "CLI dispatch routes clear-exclusion alias"
     ensure_lock_file() { fail "check must not acquire the operation lock"; }
     show_status() { CHECK_CALLED=yes; }
     CHECK_CALLED=""
     main check
     assert_eq "$CHECK_CALLED" "yes" "check does not require the privileged operation lock"
+    CHECK_CALLED=""
+    main c
+    assert_eq "$CHECK_CALLED" "yes" "CLI dispatch routes check alias"
+    show_rollback_exclusion() { EXCLUSION_CALLED=yes; }
+    EXCLUSION_CALLED=""
+    main x
+    assert_eq "$EXCLUSION_CALLED" "yes" "CLI dispatch routes exclusion alias"
+    python3() { REPO_CALLED="$*"; }
+    REPO_CALLED=""
+    main r
+    assert_eq "$REPO_CALLED" "$LIBEXEC_DIR/local-repo.py status" "CLI dispatch routes repo alias"
+    unset -f python3
+    help_output="$(main h)"
+    [[ "$help_output" == *"Commands and aliases"* ]] || fail "CLI dispatch routes help alias"
+    pass "CLI dispatch routes help alias"
+
+    WORK_DIR="$tmp/versionlock-cache"
+    mkdir -m0700 "$WORK_DIR"
+    DNF_LOCKS=()
+    dnf() {
+        if [[ "$1 $2" == "versionlock list" ]]; then
+            printf '%s\n' "${DNF_LOCKS[@]}"
+        elif [[ "$1 $2 $3" == "-y versionlock exclude" ]]; then
+            DNF_LOCKS+=("$4")
+        elif [[ "$1 $2 $3" == "-y versionlock delete" ]]; then
+            local entry
+            local -a remaining=()
+            for entry in "${DNF_LOCKS[@]}"; do
+                [[ "$entry" == "$4" ]] || remaining+=("$entry")
+            done
+            DNF_LOCKS=("${remaining[@]}")
+        else
+            fail "unexpected DNF versionlock invocation: $*"
+        fi
+    }
+    set_rollback_exclusion 0 1.2.3 1.fc45 x86_64 >/dev/null
+    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-1.2.3-1.fc45.x86_64" "adds an exact DNF version exclusion"
+    read_rollback_exclusion
+    assert_eq "$ROLLBACK_EXCLUSION_OWNED" "true" "records ownership of a new DNF exclusion"
+    clear_rollback_exclusion >/dev/null
+    assert_eq "${#DNF_LOCKS[@]}" "0" "clears only the Manager-owned DNF exclusion"
+    [[ ! -e "$WORK_DIR/rollback-exclusion" ]] || fail "removes rollback state after clearing"
+
+    DNF_LOCKS=("claude-desktop-1.2.3-1.fc45.x86_64")
+    set_rollback_exclusion 0 1.2.3 1.fc45 x86_64 >/dev/null
+    read_rollback_exclusion
+    assert_eq "$ROLLBACK_EXCLUSION_OWNED" "false" "records a pre-existing user-owned DNF exclusion"
+    clear_rollback_exclusion >/dev/null
+    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-1.2.3-1.fc45.x86_64" "preserves a pre-existing user-owned DNF exclusion"
+
+    source "$SCRIPT_DIR/../packaging/claude-desktop-manager.bash-completion"
+    COMP_WORDS=(claude-desktop-manager ro)
+    COMP_CWORD=1
+    _claude_desktop_manager_completions
+    assert_eq "${COMPREPLY[*]}" "repo rollback" "Bash completion suggests matching commands"
+    COMP_WORDS=(claude-desktop-manager update --)
+    COMP_CWORD=2
+    _claude_desktop_manager_completions
+    assert_eq "${COMPREPLY[*]}" "--confirm --help -h" "Bash completion suggests command options"
 fi
 
 # Reuse an already-published RPM for build/install instead of rebuilding it.

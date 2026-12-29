@@ -7,12 +7,13 @@ umask 077
 readonly PACKAGE_NAME="claude-desktop"
 readonly PACKAGING_RELEASE="1"
 readonly LOCK_FILE="/run/lock/claude-desktop-manager.lock"
+readonly BUILD_USER="claude-desktop-build"
 
 WORK_DIR="${CLAUDE_DESKTOP_MANAGER_CACHE:-/var/cache/claude-desktop-manager}"
 TEMP_DIR=""
 CURRENT_STEP="Starting"
 
-if [[ -n "${CLAUDE_DESKTOP_MANAGER_LIBEXEC:-}" ]]; then
+if [[ -n "${CLAUDE_DESKTOP_MANAGER_LIBEXEC:-}" && ( "$EUID" -ne 0 || "${BASH_SOURCE[0]}" != "$0" ) ]]; then
     LIBEXEC_DIR="$CLAUDE_DESKTOP_MANAGER_LIBEXEC"
 elif [[ -d "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" ]]; then
     LIBEXEC_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../scripts" && pwd)"
@@ -37,7 +38,7 @@ trap on_error ERR
 require_tools() {
     local tool
     step "Checking required commands"
-    for tool in rpm dnf jq python3 gpg gpgv dpkg flock mktemp stat numfmt runuser; do
+    for tool in rpm dnf jq python3 gpg gpgv dpkg flock mktemp stat numfmt runuser useradd getent id; do
         command -v "$tool" >/dev/null 2>&1 || die "Required command not found: $tool"
     done
     python3 -c 'import rpm' >/dev/null 2>&1 || die "python3-rpm bindings are required."
@@ -87,6 +88,190 @@ print(rpm.labelCompare(tuple(sys.argv[1:4]), tuple(sys.argv[4:7])))
 PY
 }
 
+
+ROLLBACK_EXCLUSION_EPOCH=""
+ROLLBACK_EXCLUSION_VERSION=""
+ROLLBACK_EXCLUSION_RELEASE=""
+ROLLBACK_EXCLUSION_ARCH=""
+ROLLBACK_EXCLUSION_OWNED=""
+
+rollback_exclusion_file() { printf '%s/rollback-exclusion\n' "$WORK_DIR"; }
+
+read_rollback_exclusion() {
+    local file metadata extra
+    file="$(rollback_exclusion_file)"
+    [[ -e "$file" ]] || return 1
+    [[ -f "$file" && ! -L "$file" ]] || die "Rollback exclusion state is not a regular file."
+    metadata="$(stat -c '%u:%g:%a' -- "$file")"
+    [[ "$metadata" == 0:0:644 ]] || die "Rollback exclusion state must be root-owned with mode 0644."
+    IFS=' ' read -r ROLLBACK_EXCLUSION_EPOCH ROLLBACK_EXCLUSION_VERSION ROLLBACK_EXCLUSION_RELEASE \
+        ROLLBACK_EXCLUSION_ARCH ROLLBACK_EXCLUSION_OWNED extra < "$file" || die "Rollback exclusion state is unreadable."
+    [[ -z "$extra" && "$ROLLBACK_EXCLUSION_EPOCH" =~ ^[0-9]+$ \
+        && "$ROLLBACK_EXCLUSION_VERSION" =~ ^[A-Za-z0-9._+~^:-]+$ \
+        && "$ROLLBACK_EXCLUSION_RELEASE" =~ ^[A-Za-z0-9._+~^:-]+$ \
+        && ( "$ROLLBACK_EXCLUSION_ARCH" == x86_64 || "$ROLLBACK_EXCLUSION_ARCH" == aarch64 ) \
+        && ( "$ROLLBACK_EXCLUSION_OWNED" == true || "$ROLLBACK_EXCLUSION_OWNED" == false ) ]] \
+        || die "Rollback exclusion state contains invalid values."
+}
+
+rollback_exclusion_spec() {
+    local epoch="$1" version="$2" release="$3" arch="$4"
+    if [[ "$epoch" == 0 ]]; then
+        printf '%s-%s-%s.%s\n' "$PACKAGE_NAME" "$version" "$release" "$arch"
+    else
+        printf '%s-%s:%s-%s.%s\n' "$PACKAGE_NAME" "$epoch" "$version" "$release" "$arch"
+    fi
+}
+
+dnf_versionlock_list_contains() {
+    local spec="$1" output status
+    if output="$(dnf versionlock list 2>&1)"; then
+        grep -Fq -- "$spec" <<< "$output"
+    else
+        status=$?
+        printf '%s\n' "$output" >&2
+        return "$status"
+    fi
+}
+
+write_rollback_exclusion() {
+    local file temporary
+    file="$(rollback_exclusion_file)"
+    temporary="$(mktemp "$WORK_DIR/.rollback-exclusion.XXXXXXXX")" || return $?
+    printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$4" "$5" > "$temporary" || { rm -f -- "$temporary"; return 1; }
+    chmod 0644 "$temporary" || { rm -f -- "$temporary"; return 1; }
+    chown root:root "$temporary" || { rm -f -- "$temporary"; return 1; }
+    mv -f -- "$temporary" "$file"
+}
+
+set_rollback_exclusion() {
+    local epoch="$1" version="$2" release="$3" arch="$4" spec owned=false status
+    if read_rollback_exclusion; then
+        log "An earlier rollback exclusion is active; clear it before another rollback."
+        return 1
+    else
+        status=$?
+        [[ "$status" -eq 1 ]] || return "$status"
+    fi
+    spec="$(rollback_exclusion_spec "$epoch" "$version" "$release" "$arch")" || return $?
+    if dnf_versionlock_list_contains "$spec"; then
+        log "An exact DNF exclusion already exists; preserving it as user-managed."
+    else
+        status=$?
+        [[ "$status" -eq 1 ]] || return "$status"
+        owned=true
+    fi
+    write_rollback_exclusion "$epoch" "$version" "$release" "$arch" "$owned" || return $?
+    if [[ "$owned" == true ]]; then
+        dnf -y versionlock exclude "$spec" || { log "Failed to add the DNF version exclusion."; return 1; }
+        dnf_versionlock_list_contains "$spec" || { log "DNF did not report the new version exclusion."; return 1; }
+    fi
+    printf 'Excluded exact Claude Desktop version from DNF transactions: %s\n' "$spec"
+}
+
+ensure_rollback_dnf_exclusion() {
+    local spec status
+    read_rollback_exclusion || return $?
+    [[ "$ROLLBACK_EXCLUSION_OWNED" == true ]] || return 0
+    spec="$(rollback_exclusion_spec "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE" "$ROLLBACK_EXCLUSION_ARCH")"
+    if dnf_versionlock_list_contains "$spec"; then return 0; else status=$?; [[ "$status" -eq 1 ]] || return "$status"; fi
+    log "Restoring the Manager-owned DNF version exclusion."
+    dnf -y versionlock exclude "$spec" || return $?
+    dnf_versionlock_list_contains "$spec"
+}
+
+clear_rollback_exclusion() {
+    local spec status file
+    validate_cache_dir
+    if read_rollback_exclusion; then :; else
+        status=$?
+        [[ "$status" -eq 1 ]] && { log "No rollback exclusion is recorded."; return 0; }
+        return "$status"
+    fi
+    file="$(rollback_exclusion_file)"
+    spec="$(rollback_exclusion_spec "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE" "$ROLLBACK_EXCLUSION_ARCH")"
+    if [[ "$ROLLBACK_EXCLUSION_OWNED" == true ]]; then
+        if dnf_versionlock_list_contains "$spec"; then
+            dnf -y versionlock delete "$spec" || return $?
+        else
+            status=$?
+            [[ "$status" -eq 1 ]] || return "$status"
+        fi
+    else
+        log "Leaving the pre-existing user-managed DNF exclusion untouched."
+    fi
+    rm -f -- "$file"
+    log "Rollback exclusion state cleared."
+}
+
+clear_obsolete_rollback_exclusion() {
+    local current comparison status current_epoch current_version current_release
+    if read_rollback_exclusion; then :; else
+        status=$?
+        [[ "$status" -eq 1 ]] && return 0
+        return "$status"
+    fi
+    current="$(installed_label)" || return $?
+    [[ -n "$current" ]] || return 0
+    read -r current_epoch current_version current_release <<< "$current"
+    comparison="$(rpm_label_compare "$current_epoch" "$current_version" "$current_release" \
+        "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE")" || return $?
+    if [[ "$comparison" -gt 0 ]]; then
+        clear_rollback_exclusion
+    fi
+    return 0
+}
+
+show_rollback_exclusion() {
+    local spec status
+    if read_rollback_exclusion; then :; else
+        status=$?
+        [[ "$status" -eq 1 ]] && { printf 'No rollback exclusion is active.\n'; return 0; }
+        return "$status"
+    fi
+    spec="$(rollback_exclusion_spec "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE" "$ROLLBACK_EXCLUSION_ARCH")"
+    printf 'Rollback-excluded version: %s\n' "$spec"
+    if dnf_versionlock_list_contains "$spec"; then
+        printf 'DNF versionlock: active\n'
+    else
+        status=$?
+        [[ "$status" -eq 1 ]] || return "$status"
+        printf 'DNF versionlock: missing (Manager will restore it before its next update)\n'
+    fi
+    if [[ "$ROLLBACK_EXCLUSION_OWNED" == true ]]; then
+        printf 'Ownership: Manager\n'
+    else
+        printf 'Ownership: pre-existing user rule\n'
+    fi
+}
+
+
+ensure_build_user() {
+    local entry uid gid home shell group_entry group_gid uid_min="" gid_min="" setting value
+    entry="$(getent passwd "$BUILD_USER" || true)"
+    if [[ -z "$entry" ]]; then
+        useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin "$BUILD_USER" || return $?
+        entry="$(getent passwd "$BUILD_USER")" || die "Could not resolve the newly created build account."
+    fi
+    IFS=: read -r _ _ uid gid _ home shell <<< "$entry"
+    [[ "$uid" =~ ^[1-9][0-9]*$ && "$gid" =~ ^[1-9][0-9]*$ ]] || die "The build account must not use UID or GID zero."
+    [[ "$home" == / && ( "$shell" == /usr/sbin/nologin || "$shell" == /sbin/nologin ) ]] \
+        || die "The existing $BUILD_USER account is not a non-login system account."
+    while read -r setting value _; do
+        case "$setting" in
+            UID_MIN) uid_min="$value" ;;
+            GID_MIN) gid_min="$value" ;;
+        esac
+    done < /etc/login.defs
+    [[ "$uid_min" =~ ^[0-9]+$ && "$gid_min" =~ ^[0-9]+$ ]] \
+        || die "Could not determine the system UID/GID ranges from /etc/login.defs."
+    (( uid < uid_min && gid < gid_min )) || die "The existing $BUILD_USER account is not in the system account UID/GID ranges."
+    group_entry="$(getent group "$BUILD_USER" || true)"
+    [[ -n "$group_entry" ]] || die "The dedicated build group $BUILD_USER is missing."
+    IFS=: read -r _ _ group_gid _ <<< "$group_entry"
+    [[ "$group_gid" == "$gid" && "$group_gid" != 0 ]] || die "The build account must use its dedicated non-root primary group."
+}
+
 rpm_evr_for_upstream() {
     local deb_version="$1" fedora="$2"
     PYTHONPATH="$LIBEXEC_DIR" python3 - "$deb_version" "$PACKAGING_RELEASE" "$fedora" <<'PY'
@@ -128,18 +313,20 @@ prepare_rpmbuild_workspace() {
         "$topdir/SOURCES" "$topdir/SPECS" "$topdir/SRPMS" "$topdir/HOME" "$topdir/tmp"
     )
     install -d -m0700 "${directories[@]}"
-    chown -R nobody:nobody "$topdir"
+    ensure_build_user
+    chown -R "$BUILD_USER:$BUILD_USER" "$topdir"
 }
 
 run_unprivileged_rpmbuild() {
     local topdir="$1" spec_file="$2" build_uid
-    build_uid="$(id -u nobody)"
+    ensure_build_user
+    build_uid="$(id -u "$BUILD_USER")"
     [[ -d "$topdir" && ! -L "$topdir" ]] || die "RPM build directory is missing or unsafe."
     [[ "$(stat -c '%u' -- "$topdir")" == "$build_uid" ]] \
         || die "RPM build directory is not owned by the unprivileged build account."
     (
         cd -- "$topdir"
-        timeout 1800s runuser -u nobody -- env \
+        timeout 1800s runuser -u "$BUILD_USER" -- env \
             HOME="$topdir/HOME" TMPDIR="$topdir/tmp" \
             rpmbuild -bb --define "_topdir $topdir" "$spec_file"
     )
@@ -203,7 +390,8 @@ ensure_build_dependencies() {
     local tool
     step "Installing local RPM build dependencies"
     dnf --setopt=timeout=30 --setopt=retries=2 -y install \
-        binutils createrepo_c dnf-plugins-core findutils grep gzip make rpm-build rpm-sign tar xz zstd bzip2 sed
+        binutils createrepo_c dnf-plugins-core findutils grep gzip make rpm-build rpm-sign shadow-utils tar xz zstd bzip2 sed \
+        || die "Failed to install local RPM build dependencies."
     for tool in rpmbuild rpmsign rpmkeys createrepo_c ar tar zstd find grep sed timeout runuser; do
         command -v "$tool" >/dev/null 2>&1 || die "Build dependency did not provide required command: $tool"
     done
@@ -340,9 +528,26 @@ install_or_update() {
     read -r fedora arch < <(platform)
     deb_arch="$(deb_arch_for_rpm "$arch")"
     validate_cache_dir
+    clear_obsolete_rollback_exclusion || return $?
     create_workspace "$WORK_DIR"
     step "Checking Anthropic's latest stable package for $deb_arch"
     version="$(load_upstream_metadata "$deb_arch")"
+    if read_rollback_exclusion; then
+        local candidate_evr candidate_epoch candidate_version candidate_release comparison
+        ensure_rollback_dnf_exclusion || return $?
+        candidate_evr="$(rpm_evr_for_upstream "$version" "$fedora")" || return $?
+        read -r candidate_epoch candidate_version candidate_release <<< "$candidate_evr"
+        comparison="$(rpm_label_compare "$candidate_epoch" "$candidate_version" "$candidate_release" \
+            "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE")" || return $?
+        if [[ "$comparison" -eq 0 ]]; then
+            log "Skipping $candidate_version-$candidate_release because it was excluded by the previous rollback."
+            printf 'No update applied. Newer upstream versions will be accepted automatically.\n'
+            return 0
+        fi
+    else
+        local exclusion_status=$?
+        [[ "$exclusion_status" -eq 1 ]] || return "$exclusion_status"
+    fi
     if [[ "$mode" == update && -z "$(installed_label)" ]]; then mode=install; fi
     if build_and_publish "$mode" "$fedora" "$arch" "$deb_arch" "$version"; then :; else
         local build_status=$?
@@ -357,6 +562,7 @@ install_or_update() {
         step "Updating Claude Desktop from the signed local DNF repository"
         dnf --setopt=timeout=30 --setopt=retries=2 -y upgrade claude-desktop
     fi
+    clear_obsolete_rollback_exclusion || log "WARNING: The newer package installed, but the rollback exclusion could not be cleared. Run 'claude-desktop-manager clear-exclusion' to retry."
 }
 
 build_latest() {
@@ -370,27 +576,59 @@ build_latest() {
 }
 
 rollback() {
-    local confirm="${1:-false}"
+    local confirm="${1:-false}" before after arch comparison
+    local before_epoch before_version before_release after_epoch after_version after_release
+    validate_cache_dir
+    clear_obsolete_rollback_exclusion || return $?
+    if read_rollback_exclusion; then
+        die "A rollback exclusion is already active. Clear it with 'claude-desktop-manager clear-exclusion' before another rollback."
+    else
+        local exclusion_status=$?
+        [[ "$exclusion_status" -eq 1 ]] || return "$exclusion_status"
+    fi
+    before="$(installed_label)" || return $?
+    [[ -n "$before" ]] || die "Claude Desktop is not installed."
     python3 "$LIBEXEC_DIR/local-repo.py" status
-    if ! confirm_transaction "rollback to the previous version" "$confirm"; then return 0; fi
-    dnf --setopt=timeout=30 --setopt=retries=2 -y downgrade claude-desktop
+    if ! confirm_transaction "rollback (the current version will be excluded from DNF updates)" "$confirm"; then return 0; fi
+    dnf --setopt=timeout=30 --setopt=retries=2 -y downgrade claude-desktop || return $?
+    after="$(installed_label)" || return $?
+    [[ -n "$after" ]] || die "DNF reported success but Claude Desktop is no longer installed."
+    read -r before_epoch before_version before_release <<< "$before"
+    read -r after_epoch after_version after_release <<< "$after"
+    comparison="$(rpm_label_compare "$before_epoch" "$before_version" "$before_release" "$after_epoch" "$after_version" "$after_release")" || return $?
+    if [[ "$comparison" -le 0 ]]; then
+        log "DNF completed without installing a lower version; no exclusion was created."
+        return 0
+    fi
+    arch="$(rpm -q --qf '%{ARCH}' "$PACKAGE_NAME")" || return $?
+    set_rollback_exclusion "$before_epoch" "$before_version" "$before_release" "$arch" || {
+        log "WARNING: Rollback succeeded, but DNF version exclusion could not be established."
+        return 1
+    }
+    printf 'Rollback completed. Only the previous version is excluded; newer versions remain available.\n'
 }
 
 usage() {
     cat <<'EOF'
-Usage: claude-desktop-manager <command> [options]
-Commands:
-  build                 Build, sign, and publish the latest RPM without installing.
-  install [--confirm]   Build and install Claude Desktop from the local DNF repository.
-  update [--confirm]    Build and update Claude Desktop from the local DNF repository.
-  repo                  Show locally available signed package versions.
-  rollback [--confirm]  Downgrade to the previous locally retained version.
-  check                 Verify signed upstream metadata and display the available version.
-  help                  Show this help.
+Usage: claude-desktop-manager <command|alias> [options]
+Commands and aliases:
+  build (b)             Build, sign, and publish the latest RPM without installing.
+  install (i)           Build and install Claude Desktop from the local DNF repository.
+  update (u)            Build and update Claude Desktop from the local DNF repository.
+  repo (r)              Show locally available signed package versions.
+  rollback (rb)         Downgrade and exclude the previous version from DNF transactions.
+  check (c)             Verify signed upstream metadata and display the available version.
+  exclusion (x)         Show the active rollback version exclusion.
+  clear-exclusion (ux)  Remove the Manager-owned rollback exclusion.
+  help (h)              Show this help.
 
---confirm asks before the DNF transaction; the default answer is No.
-Install and update run without prompting when --confirm is omitted.
-The local repository retains the two newest successfully published RPM versions.
+Options:
+  --confirm             Ask before install, update, or rollback; default answer is No.
+  -h, --help            Show this help.
+
+Rollback excludes only the exact previous NEVRA through DNF5 versionlock.
+Newer versions remain available. Existing user-managed versionlock entries are
+never removed by the Manager. The local repository retains the two newest RPMs.
 EOF
 }
 
@@ -404,6 +642,7 @@ with_operation_lock() {
             install|update) install_or_update "$1" "$2" ;;
             build) build_latest ;;
             rollback) rollback "$2" ;;
+            clear-exclusion) clear_rollback_exclusion ;;
         esac
     )
 }
@@ -412,21 +651,29 @@ main() {
     require_tools
     local command="${1:-help}" confirm=false
     shift || true
+    case "$command" in
+        -h|--help|h) command=help ;;
+        b) command=build ;; i) command=install ;; u) command=update ;;
+        r) command=repo ;; rb) command=rollback ;; c) command=check ;;
+        x) command=exclusion ;; ux) command=clear-exclusion ;;
+    esac
     while (($#)); do
         case "$1" in
             --confirm) confirm=true ;;
+            -h|--help) command=help ;;
             *) die "Unknown option: $1" ;;
         esac
         shift
     done
     case "$command" in
-        install|update|build|rollback)
+        install|update|build|rollback|clear-exclusion)
             [[ "$EUID" -eq 0 ]] || die "Run this command with sudo."
             with_operation_lock "$command" "$confirm"
             ;;
         repo) python3 "$LIBEXEC_DIR/local-repo.py" status ;;
         check) show_status ;;
-        help|-h|--help) usage ;;
+        exclusion) show_rollback_exclusion ;;
+        help) usage ;;
         *) usage >&2; die "Unknown command: $command" ;;
     esac
 }

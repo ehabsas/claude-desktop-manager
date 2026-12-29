@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Bash completion for claude-desktop-manager.
+
+_claude_desktop_manager_completions() {
+    local current="${COMP_WORDS[COMP_CWORD]}"
+    local command="${COMP_WORDS[1]:-}"
+    local commands="build b install i update u repo r rollback rb check c exclusion x clear-exclusion ux help h"
+
+    if (( COMP_CWORD == 1 )); then
+        mapfile -t COMPREPLY < <(compgen -W "$commands" -- "$current")
+        return 0
+    fi
+
+    case "$command" in
+        install|i|update|u|rollback|rb)
+            mapfile -t COMPREPLY < <(compgen -W "--confirm --help -h" -- "$current")
+            ;;
+        *)
+            mapfile -t COMPREPLY < <(compgen -W "--help -h" -- "$current")
+            ;;
+    esac
+}
+
+complete -F _claude_desktop_manager_completions claude-desktop-manager

@@ -139,7 +139,8 @@ jobs:
               read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}" claude-desktop)
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
-              dnf versionlock list | grep -Fq "$versionlock_spec"
+              versionlock_list="$(dnf versionlock list)"
+              grep -Fq "$versionlock_spec" <<< "$versionlock_list" || grep -Fq "${versionlock_spec%.*}.*" <<< "$versionlock_list"
               dnf -y versionlock delete "$versionlock_spec"
               installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
               echo "Installed application package: $installed"
@@ -212,7 +213,8 @@ jobs:
               read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}" claude-desktop)
               versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
               dnf -y versionlock exclude "$versionlock_spec"
-              dnf versionlock list | grep -Fq "$versionlock_spec"
+              versionlock_list="$(dnf versionlock list)"
+              grep -Fq "$versionlock_spec" <<< "$versionlock_list" || grep -Fq "${versionlock_spec%.*}.*" <<< "$versionlock_list"
               dnf -y versionlock delete "$versionlock_spec"
               installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
               echo "Installed application package: $installed"

@@ -21,6 +21,9 @@ from pathlib import Path
 
 ARCHIVE_SUFFIXES = (".tar.zst", ".tar.xz", ".tar.gz", ".tar.bz2", ".tar.lzma", ".tar")
 MAX_DEB_FILE_SIZE = 1024 * 1024 * 1024
+MAX_CONTROL_ARCHIVE_SIZE = 16 * 1024 * 1024
+MAX_CONTROL_FILE_SIZE = 1024 * 1024
+CONTROL_ARCHIVE_TIMEOUT_SECONDS = 30
 MAX_ARCHIVE_OUTPUT_SIZE = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 100_000
 MAX_ARCHIVE_METADATA_SIZE = 64 * 1024
@@ -110,12 +113,76 @@ def check_deadline(deadline, timeout_seconds, operation):
         raise RuntimeError(f"{operation} exceeded the {timeout_seconds}-second timeout")
 
 
-def set_archive_output_limit():
+def set_file_size_limit(limit):
     _, hard_limit = resource.getrlimit(resource.RLIMIT_FSIZE)
-    output_limit = MAX_ARCHIVE_OUTPUT_SIZE
+    output_limit = limit
     if hard_limit != resource.RLIM_INFINITY:
         output_limit = min(output_limit, hard_limit)
     resource.setrlimit(resource.RLIMIT_FSIZE, (output_limit, output_limit))
+
+
+def set_archive_output_limit():
+    set_file_size_limit(MAX_ARCHIVE_OUTPUT_SIZE)
+
+
+def extract_ar_member(deb, member, destination, *, max_size, timeout_seconds, description):
+    """Extract one ar member with a hard output-size limit and wall-clock timeout."""
+    destination = Path(destination)
+    try:
+        with destination.open("wb") as stream:
+            subprocess.run(
+                ["ar", "p", str(deb), member],
+                check=True,
+                stdout=stream,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout_seconds,
+                preexec_fn=lambda: set_file_size_limit(max_size),
+            )
+        if destination.stat().st_size > max_size:
+            raise RuntimeError(f"{description} exceeds the {max_size}-byte limit")
+    except subprocess.TimeoutExpired as exc:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"{description} exceeded the {timeout_seconds}-second timeout"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(f"{description} extraction failed or exceeded its output limit") from exc
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+
+
+def extract_control_file(control_archive, destination):
+    """Extract the Debian control file without unbounded subprocess capture."""
+    destination = Path(destination)
+    try:
+        with destination.open("wb") as stream:
+            subprocess.run(
+                ["tar", "-xOf", str(control_archive), "./control"],
+                check=True,
+                stdout=stream,
+                stderr=subprocess.DEVNULL,
+                timeout=CONTROL_ARCHIVE_TIMEOUT_SECONDS,
+                preexec_fn=lambda: set_file_size_limit(MAX_CONTROL_FILE_SIZE),
+            )
+        if destination.stat().st_size > MAX_CONTROL_FILE_SIZE:
+            raise RuntimeError(
+                f"DEB control file exceeds the {MAX_CONTROL_FILE_SIZE}-byte limit"
+            )
+        return destination.read_text(encoding="utf-8")
+    except subprocess.TimeoutExpired as exc:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"DEB control archive extraction exceeded the "
+            f"{CONTROL_ARCHIVE_TIMEOUT_SECONDS}-second timeout"
+        ) from exc
+    except subprocess.CalledProcessError as exc:
+        destination.unlink(missing_ok=True)
+        raise RuntimeError("Could not extract the DEB control file") from exc
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def decompress_data_archive(
@@ -918,10 +985,19 @@ def main():
             raise RuntimeError("DEB must contain exactly one control.tar.* and one data.tar.* member")
         control_archive = tmp / control_members[0]
         data_archive = out / data_members[0]
-        for member, destination in ((control_members[0], control_archive), (data_members[0], data_archive)):
-            with destination.open("wb") as stream:
-                subprocess.run(["ar", "p", str(deb), member], check=True, stdout=stream)
-        control_name = run(["tar", "-xOf", str(control_archive), "./control"], capture=True).stdout
+        extract_ar_member(
+            deb, control_members[0], control_archive,
+            max_size=MAX_CONTROL_ARCHIVE_SIZE,
+            timeout_seconds=CONTROL_ARCHIVE_TIMEOUT_SECONDS,
+            description="DEB control archive",
+        )
+        extract_ar_member(
+            deb, data_members[0], data_archive,
+            max_size=MAX_DEB_FILE_SIZE,
+            timeout_seconds=ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+            description="DEB data archive member",
+        )
+        control_name = extract_control_file(control_archive, tmp / "control")
         fields = control_fields(control_name)
 
     if fields.get("Package") != "claude-desktop":

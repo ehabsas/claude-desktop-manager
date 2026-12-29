@@ -45,9 +45,11 @@ Inspect the local repository and retained versions:
 
     claude-desktop-manager repo
 
-Roll back to the previous retained version:
+Ask DNF to downgrade Claude Desktop to an available lower version:
 
     sudo claude-desktop-manager rollback
+
+The local repository retains the two newest successfully published versions, including a previous version as a rollback candidate. DNF still selects among all enabled repositories according to the system's configuration.
 
 The manager installs the local RPM build dependencies on first use. It downloads only the official DEB package matching the current host architecture, generates a Fedora- and architecture-specific SPEC, and builds and signs that native RPM. Install and update use the same build-and-publish path, then install through DNF's local repository.
 
@@ -130,7 +132,7 @@ The GitHub Actions release workflow validates the manager before publishing it. 
 
 The end-to-end application test currently covers Fedora 45 on x86_64 and aarch64. Passing it does not by itself certify every supported Fedora version or other Red Hat-family distribution. COPR build and repository-visibility coverage targets Fedora 44/45 on both architectures.
 
-Pull requests and pushes to most non-main branches run the unit/security checks and build/validate the SRPM only. The dedicated security-and-packaging review branch and `main` also run the application integration tests. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
+Pull requests and pushes to most non-main branches run the unit/security checks and build/validate the SRPM only. The dedicated reliability/security review branch and `main` also run the application integration tests. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
 
 ## License
 

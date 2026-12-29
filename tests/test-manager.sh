@@ -171,6 +171,13 @@ if [[ "$EUID" -eq 0 ]]; then
     clear_rollback_exclusion >/dev/null
     assert_eq "${DNF_LOCKS[0]}" "claude-desktop-0:1.2.3-1.fc45.x86_64" "preserves a pre-existing user-owned DNF exclusion"
 
+    DNF_LOCKS=("claude-desktop-0:1.2.3-1.fc45.*")
+    set_rollback_exclusion 0 1.2.3 1.fc45 x86_64 >/dev/null
+    read_rollback_exclusion
+    assert_eq "$ROLLBACK_EXCLUSION_OWNED" "false" "recognizes a pre-existing wildcard-architecture DNF exclusion"
+    clear_rollback_exclusion >/dev/null
+    assert_eq "${DNF_LOCKS[0]}" "claude-desktop-0:1.2.3-1.fc45.*" "preserves a pre-existing wildcard-architecture DNF exclusion"
+
     source "$SCRIPT_DIR/packaging/claude-desktop-manager.bash-completion"
     COMP_WORDS=(claude-desktop-manager re)
     COMP_CWORD=1

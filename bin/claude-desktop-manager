@@ -120,9 +120,10 @@ rollback_exclusion_spec() {
 }
 
 dnf_versionlock_list_contains() {
-    local spec="$1" output status
+    local spec="$1" wildcard_spec output status
+    wildcard_spec="${spec%.*}.*"
     if output="$(dnf versionlock list 2>&1)"; then
-        grep -Fq -- "$spec" <<< "$output"
+        grep -Fq -- "$spec" <<< "$output" || grep -Fq -- "$wildcard_spec" <<< "$output"
     else
         status=$?
         printf '%s\n' "$output" >&2

@@ -67,25 +67,19 @@ jobs:
               install -m0644 scripts/deb2rpm.py rpmbuild/SOURCES/
               install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
-              if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-                rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
-              else
-                rpmbuild -bs --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
-              fi
+              rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
               mapfile -t srpms < <(find rpmbuild/SRPMS -type f -name "*.src.rpm")
               test "${#srpms[@]}" -eq 1
               cp "${srpms[0]}" /work/dist/
-              if [[ "$GITHUB_REF" == refs/heads/main ]]; then
-                mapfile -t rpms < <(find rpmbuild/RPMS -type f -name "*.rpm")
-                test "${#rpms[@]}" -eq 1
-                test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
-                test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
-                rpm -qp --requires "${rpms[0]}" | sort
-                rpm -qpl "${rpms[0]}" | sort
-                rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
-                rpm -qp --scripts "${rpms[0]}"
-                cp "${rpms[0]}" /work/dist/
-              fi
+              mapfile -t rpms < <(find rpmbuild/RPMS -type f -name "*.rpm")
+              test "${#rpms[@]}" -eq 1
+              test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
+              test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
+              rpm -qp --requires "${rpms[0]}" | sort
+              rpm -qpl "${rpms[0]}" | sort
+              rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
+              rpm -qp --scripts "${rpms[0]}"
+              cp "${rpms[0]}" /work/dist/
               cd /work
               sha256sum dist/* > dist/SHA256SUMS
               sha256sum --check dist/SHA256SUMS
@@ -99,7 +93,7 @@ jobs:
 
 
   integration-build:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 x86_64)
     needs: build
     runs-on: ubuntu-latest
@@ -136,7 +130,7 @@ jobs:
 
 
   integration-build-aarch64:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 aarch64)
     needs: build
     runs-on: ubuntu-24.04-arm

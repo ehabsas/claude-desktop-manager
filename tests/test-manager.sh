@@ -109,6 +109,7 @@ if sys.argv[1:] != ["contains", "0", "1.2.3", "1.1.fc45", "x86_64"]:
     raise SystemExit(1)
 PY
 LIBEXEC_DIR="$reuse_libexec"
+export LIBEXEC_DIR
 installed_label() { return 0; }
 rpm_evr_for_upstream() { printf '0 1.2.3 1.1.fc45\n'; }
 ensure_build_dependencies() { fail "existing local RPM must be reused without rebuilding"; }

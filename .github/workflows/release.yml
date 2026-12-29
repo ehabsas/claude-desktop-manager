@@ -46,11 +46,11 @@ jobs:
             -v "${GITHUB_WORKSPACE}:/work" \
             -w /work \
             fedora:45 bash -euo pipefail -c '
-              dnf -y install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build rpmdevtools ShellCheck systemd-rpm-macros util-linux zstd zchunk xz bzip2
-              bash -n bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
+              dnf -y install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build rpmdevtools shadow-utils ShellCheck systemd-rpm-macros util-linux zstd zchunk xz bzip2
+              bash -n bin/claude-desktop-manager packaging/claude-desktop-manager.bash-completion scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
               python3 -m py_compile scripts/*.py tests/*.py
               python3 -m unittest discover -s tests -v
-              shellcheck -S warning bin/claude-desktop-manager scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
+              shellcheck -S warning bin/claude-desktop-manager packaging/claude-desktop-manager.bash-completion scripts/validate-rpm.sh scripts/monitor-copr-build.sh tests/test-manager.sh tests/test-validate-rpm.sh tests/test-monitor-copr-build.sh
               bash tests/test-manager.sh
               bash tests/test-validate-rpm.sh
               bash tests/test-monitor-copr-build.sh
@@ -64,6 +64,7 @@ jobs:
               install -m0644 scripts/deb2rpm.py rpmbuild/SOURCES/
               install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
               install -m0644 scripts/local-repo.py rpmbuild/SOURCES/
+              install -m0644 packaging/claude-desktop-manager.bash-completion rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
               rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
               mapfile -t srpms < <(find rpmbuild/SRPMS -type f -name "*.src.rpm")
@@ -74,9 +75,12 @@ jobs:
               test "$(rpm -qp --qf "%{ARCH}" "${rpms[0]}")" = noarch
               test "$(rpm -qp --qf "%{LICENSE}" "${rpms[0]}")" = GPL-3.0-only
               rpm -qp --requires "${rpms[0]}" | sort
+              rpm -qp --requires "${rpms[0]}" | grep -Fxq "shadow-utils"
+              rpm -qp --requires "${rpms[0]}" | grep -Fxq "bash-completion"
               rpm -qpl "${rpms[0]}" | sort
               rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
               rpm -qpl "${rpms[0]}" | grep -Fq "/usr/libexec/claude-desktop-manager/local-repo.py"
+              rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/bash-completion/completions/claude-desktop-manager"
               rpm -qp --scripts "${rpms[0]}"
               cp "${rpms[0]}" /work/dist/
               cd /work
@@ -93,10 +97,16 @@ jobs:
 
   integration-build:
     concurrency:
-      group: claude-desktop-manager-${{ github.ref }}-integration-x86_64
+      group: claude-desktop-manager-${{ github.ref }}-integration-x86_64-${{ matrix.fedora }}
       cancel-in-progress: true
-    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-    name: Build and install Claude Desktop locally (Fedora 45 x86_64)
+    if: >-
+      ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
+          ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci' || github.ref == 'refs/heads/fix/rollback-versionlock-bash-completion') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44, 45]
+    name: Build and install Claude Desktop locally (Fedora ${{ matrix.fedora }} x86_64)
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -110,9 +120,9 @@ jobs:
           set -euo pipefail
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
           test "${#manager_rpms[@]}" -eq 1
-          docker run --rm \
+          docker run -i --rm \
             -v "${GITHUB_WORKSPACE}/dist:/dist" \
-            fedora:45 bash -euo pipefail -c '
+            fedora:${{ matrix.fedora }} bash -euo pipefail -s <<'CONTAINER_SCRIPT'
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
               test "${#manager_rpms[@]}" -eq 1
               dnf -y install "${manager_rpms[0]}"
@@ -121,7 +131,86 @@ jobs:
                 install -m0600 /dev/null /run/lock/claude-desktop-manager.lock
               fi
               chmod 0600 /run/lock/claude-desktop-manager.lock
-              claude-desktop-manager install
+              if claude-desktop-manager install; then
+                printf 'PASS: Manager install completed successfully.\\n'
+              else
+                status=$?
+                printf 'FAIL: Manager install returned exit code %s.\\n' "$status" >&2
+                exit "$status"
+              fi
+
+              printf 'CHECK: Build account exists.\\n'
+              build_user_entry="$(getent passwd claude-desktop-build)"
+              printf 'INFO: Build account: %s\\n' "$build_user_entry"
+              [[ -n "$build_user_entry" ]]
+              printf 'PASS: Build account exists.\\n'
+
+              printf 'CHECK: Build account is non-root.\\n'
+              build_uid="$(id -u claude-desktop-build)"
+              printf 'INFO: Build account UID: %s\\n' "$build_uid"
+              [[ "$build_uid" -ne 0 ]]
+              printf 'PASS: Build account is non-root.\\n'
+
+              printf 'CHECK: Build account uses nologin shell.\\n'
+              build_shell="$(cut -d: -f7 <<< "$build_user_entry")"
+              printf 'INFO: Build account shell: %s\\n' "$build_shell"
+              [[ "$build_shell" == "/usr/sbin/nologin" ]]
+              printf 'PASS: Build account uses nologin shell.\\n'
+
+              printf 'CHECK: Bash completion file is installed.\\n'
+              test -f /usr/share/bash-completion/completions/claude-desktop-manager
+              printf 'PASS: Bash completion file is installed.\\n'
+
+              printf 'CHECK: DNF versionlock command is available.\\n'
+              dnf versionlock --help >/dev/null
+              printf 'PASS: DNF versionlock command is available.\\n'
+
+              printf 'CHECK: Installed Claude Desktop package metadata.\\n'
+              read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\n" claude-desktop)
+              printf 'INFO: Installed Claude Desktop: %s:%s-%s.%s\\n' "$app_epoch" "$app_version" "$app_release" "$app_arch"
+              versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
+
+              printf 'CHECK: Add exact DNF versionlock exclusion.\\n'
+              dnf -y versionlock exclude "$versionlock_spec"
+              printf 'PASS: DNF versionlock exclusion command succeeded.\\n'
+
+              printf 'CHECK: Read DNF versionlock list.\\n'
+              versionlock_list="$(dnf versionlock list)"
+              printf 'INFO: DNF versionlock list:\\n%s\\n' "$versionlock_list"
+              if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
+                BEGIN { sub(/^0:/, "", expected_evr) }
+                function check_entry() {
+                  if (package == expected_name && entry_evr == expected_evr \
+                      && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {
+                    found = 1
+                  }
+                }
+                /^Package name:[[:space:]]*/ {
+                  check_entry()
+                  package = $3
+                  entry_evr = ""
+                  entry_arch = ""
+                  next
+                }
+                /^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/ {
+                  entry_evr = $0
+                  sub(/^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/, "", entry_evr)
+                  next
+                }
+                /^[[:space:]]*arch[[:space:]]*=[[:space:]]*/ {
+                  entry_arch = $0
+                  sub(/^[[:space:]]*arch[[:space:]]*=[[:space:]]*/, "", entry_arch)
+                  next
+                }
+                END {
+                  check_entry()
+                  exit !found
+                }
+              ' <<< "$versionlock_list"; then
+                printf 'DNF5 versionlock did not report the expected exact exclusion:\n%s\n' "$versionlock_list" >&2
+                exit 1
+              fi
+              dnf -y versionlock delete "$versionlock_spec"
               installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
               echo "Installed application package: $installed"
               [[ "$installed" == claude-desktop\ *\ x86_64 ]]
@@ -145,25 +234,22 @@ jobs:
                 fi
               done < <(rpm -q --dump claude-desktop)
               [[ "$found" == true ]]
-              mkdir -p /dist/claude-desktop-rpm
-              cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
-              chmod 0644 /dist/claude-desktop-rpm/*.rpm
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
-            '
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: claude-desktop-rpm-fedora45-x86_64
-          path: dist/claude-desktop-rpm/*.rpm
-          if-no-files-found: error
-          retention-days: 14
+          CONTAINER_SCRIPT
 
   integration-build-aarch64:
     concurrency:
-      group: claude-desktop-manager-${{ github.ref }}-integration-aarch64
+      group: claude-desktop-manager-${{ github.ref }}-integration-aarch64-${{ matrix.fedora }}
       cancel-in-progress: true
-    if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
-    name: Build and install Claude Desktop locally (Fedora 45 aarch64)
+    if: >-
+      ${{ (github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main') ||
+          ((github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review' || github.ref == 'refs/heads/fix/reliability-security-ci' || github.ref == 'refs/heads/fix/rollback-versionlock-bash-completion') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44, 45]
+    name: Build and install Claude Desktop locally (Fedora ${{ matrix.fedora }} aarch64)
     needs: build
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
@@ -177,9 +263,9 @@ jobs:
           set -euo pipefail
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
           test "${#manager_rpms[@]}" -eq 1
-          docker run --platform linux/arm64 --rm \
+          docker run --platform linux/arm64 -i --rm \
             -v "${GITHUB_WORKSPACE}/dist:/dist" \
-            fedora:45 bash -euo pipefail -c '
+            fedora:${{ matrix.fedora }} bash -euo pipefail -s <<'CONTAINER_SCRIPT'
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
               test "${#manager_rpms[@]}" -eq 1
               dnf -y install "${manager_rpms[0]}"
@@ -189,6 +275,50 @@ jobs:
               fi
               chmod 0600 /run/lock/claude-desktop-manager.lock
               claude-desktop-manager install
+              build_user_entry="$(getent passwd claude-desktop-build)"
+              [[ -n "$build_user_entry" ]]
+              [[ "$(id -u claude-desktop-build)" -ne 0 ]]
+              [[ "$(cut -d: -f7 <<< "$build_user_entry")" == "/usr/sbin/nologin" ]]
+              test -f /usr/share/bash-completion/completions/claude-desktop-manager
+              dnf versionlock --help >/dev/null
+              read -r app_epoch app_version app_release app_arch < <(rpm -q --qf "%{EPOCHNUM} %{VERSION} %{RELEASE} %{ARCH}\n" claude-desktop)
+              versionlock_spec="claude-desktop-$app_epoch:$app_version-$app_release.$app_arch"
+              dnf -y versionlock exclude "$versionlock_spec"
+              versionlock_list="$(dnf versionlock list)"
+              if ! awk -v expected_name=claude-desktop -v expected_evr="$app_epoch:$app_version-$app_release" -v expected_arch="$app_arch" '
+                BEGIN { sub(/^0:/, "", expected_evr) }
+                function check_entry() {
+                  if (package == expected_name && entry_evr == expected_evr \
+                      && (entry_arch == "" || entry_arch == "*" || entry_arch == expected_arch)) {
+                    found = 1
+                  }
+                }
+                /^Package name:[[:space:]]*/ {
+                  check_entry()
+                  package = $3
+                  entry_evr = ""
+                  entry_arch = ""
+                  next
+                }
+                /^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/ {
+                  entry_evr = $0
+                  sub(/^[[:space:]]*evr[[:space:]]*!=[[:space:]]*/, "", entry_evr)
+                  next
+                }
+                /^[[:space:]]*arch[[:space:]]*=[[:space:]]*/ {
+                  entry_arch = $0
+                  sub(/^[[:space:]]*arch[[:space:]]*=[[:space:]]*/, "", entry_arch)
+                  next
+                }
+                END {
+                  check_entry()
+                  exit !found
+                }
+              ' <<< "$versionlock_list"; then
+                printf 'DNF5 versionlock did not report the expected exact exclusion:\n%s\n' "$versionlock_list" >&2
+                exit 1
+              fi
+              dnf -y versionlock delete "$versionlock_spec"
               installed="$(rpm -q --qf "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}" claude-desktop)"
               echo "Installed application package: $installed"
               [[ "$installed" == claude-desktop\ *\ aarch64 ]]
@@ -212,18 +342,9 @@ jobs:
                 fi
               done < <(rpm -q --dump claude-desktop)
               [[ "$found" == true ]]
-              mkdir -p /dist/claude-desktop-rpm
-              cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
-              chmod 0644 /dist/claude-desktop-rpm/*.rpm
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
-            '
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: claude-desktop-rpm-fedora45-aarch64
-          path: dist/claude-desktop-rpm/*.rpm
-          if-no-files-found: error
-          retention-days: 14
+          CONTAINER_SCRIPT
 
   decide-copr-publish:
     concurrency:
@@ -295,7 +416,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
       PACKAGE_VERSION: ${{ needs.decide-copr-publish.outputs.version }}
       PACKAGE_RELEASE: ${{ needs.decide-copr-publish.outputs.release }}
     steps:
@@ -307,6 +427,8 @@ jobs:
           name: claude-desktop-manager-rpm
           path: dist
       - name: Require COPR credentials
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
         run: |
           set -euo pipefail
           if [[ -z "$COPR_CONFIG" ]]; then
@@ -314,6 +436,8 @@ jobs:
             exit 1
           fi
       - name: Submit once and monitor all Fedora chroots
+        env:
+          COPR_CONFIG: ${{ secrets.COPR_CONFIG }}
         run: |
           set -euo pipefail
           docker run --rm \

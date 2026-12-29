@@ -49,6 +49,29 @@ Ask DNF to downgrade Claude Desktop to an available lower version:
 
     sudo claude-desktop-manager rollback
 
+Rollback automatically excludes the exact version you rolled back from using DNF5
+versionlock. Only that NEVRA is excluded, so newer Claude Desktop versions remain
+available to normal DNF transactions. Manager update also skips that exact version
+and accepts a newer upstream version automatically.
+
+Inspect the active rollback exclusion:
+
+    claude-desktop-manager exclusion
+
+Remove the Manager-owned exclusion manually:
+
+    sudo claude-desktop-manager clear-exclusion
+
+A DNF exclusion that existed before rollback is treated as user-managed and is
+never removed by Manager. If DNF versionlock cannot be enabled, the command warns
+that the downgrade succeeded without system-wide protection. DNF5 versionlock
+exclusions apply to transactions, not read-only queries such as repoquery or list.
+
+Short aliases are available: `b` (build), `i` (install), `u` (update),
+`r` (repo), `rb` (rollback), `c` (check), `x` (exclusion), `ux`
+(clear-exclusion), and `h` (help). Bash completion is installed for the full
+command and its options.
+
 The local repository retains the two newest successfully published versions, including a previous version as a rollback candidate. DNF still selects among all enabled repositories according to the system's configuration.
 
 The manager installs the local RPM build dependencies on first use. It downloads only the official DEB package matching the current host architecture, generates a Fedora- and architecture-specific SPEC, and builds and signs that native RPM. Install and update use the same build-and-publish path, then install through DNF's local repository.
@@ -89,7 +112,8 @@ All build scripts are shipped inside the manager RPM under /usr/libexec/claude-d
 
 The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
 
-Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the unprivileged `nobody` account. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update use this repository rather than installing an RPM by direct file path.
+Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the dedicated non-login `claude-desktop-build`
+system account, created on first build and validated to ensure it is not root. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update use this repository rather than installing an RPM by direct file path.
 
 ## Security notes
 
@@ -108,7 +132,7 @@ Build dependencies are installed through DNF when a build, install, or update is
 
 On Fedora 44 or 45:
 
-    sudo dnf install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm rpm-build ShellCheck systemd-rpm-macros util-linux zstd zchunk xz bzip2
+    sudo dnf install bash binutils coreutils dpkg findutils gnupg2 grep gzip jq make python3 python3-rpm shadow-utils ShellCheck systemd-rpm-macros util-linux zstd zchunk xz bzip2
     python3 -m py_compile scripts/*.py tests/*.py
     python3 -m unittest discover -s tests -v
     bash tests/test-manager.sh
@@ -123,16 +147,15 @@ Build the manager RPM and SRPM using the packaging SPEC in packaging/claude-desk
 The GitHub Actions release workflow validates the manager before publishing it. Superseded build, integration, and publish-decision jobs are cancelled per branch; a COPR submission/monitor that has already started is deliberately isolated so a later push cannot interrupt an in-flight COPR build. A push that changes the package Version or Release requests COPR publication automatically; other pushes run validation only. Manual runs can explicitly request COPR publication:
 
 1. Builds the manager RPM and SRPM in Fedora 45 and runs the unit, shell, and packaging checks.
-2. On pushes to `main`, installs the freshly built manager RPM in clean Fedora 45 x86_64 and aarch64 environments.
+2. On pushes to `main`, installs the freshly built manager RPM in clean Fedora 44 and 45 x86_64 and aarch64 environments.
 3. Runs the manager's real `install` command on both architectures, which downloads and verifies Anthropic's signed package metadata, builds and GPG-signs the native Claude Desktop RPM, publishes it to the local DNF repository, installs it through DNF, verifies the installed package and sandbox permissions, and removes it after the test.
-4. Uploads the resulting signed Claude Desktop RPM from each architecture integration job as a separate 14-day artifact.
-5. Only after both end-to-end install tests succeed, submits the manager SRPM to COPR when publishing is requested.
-6. Monitors all four COPR chroots: `fedora-44-x86_64`, `fedora-44-aarch64`, `fedora-45-x86_64`, and `fedora-45-aarch64`.
-7. After every chroot succeeds, independently checks the public repository metadata for the exact noarch package version/release in all four repositories, then verifies the complete RPM download size and SHA-256 and queries its embedded name, version, release, and architecture.
+4. Only after all four end-to-end install tests succeed, submits the manager SRPM to COPR when publishing is requested.
+5. Monitors all four COPR chroots: `fedora-44-x86_64`, `fedora-44-aarch64`, `fedora-45-x86_64`, and `fedora-45-aarch64`.
+6. After every chroot succeeds, independently checks the public repository metadata for the exact noarch package version/release in all four repositories, then verifies the complete RPM download size and SHA-256 and queries its embedded name, version, release, and architecture.
 
-The end-to-end application test currently covers Fedora 45 on x86_64 and aarch64. Passing it does not by itself certify every supported Fedora version or other Red Hat-family distribution. COPR build and repository-visibility coverage targets Fedora 44/45 on both architectures.
+The end-to-end application test covers Fedora 44 and 45 on x86_64 and aarch64. Passing it does not by itself certify every supported Fedora version or other Red Hat-family distribution. COPR build and repository-visibility coverage targets Fedora 44/45 on both architectures.
 
-Pull requests and pushes to most non-main branches run the unit/security checks and build/validate the SRPM only. The dedicated reliability/security review branch and `main` also run the application integration tests. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
+Pull requests and pushes to most non-main branches run the unit/security checks and build/validate the SRPM only. The dedicated reliability/security and rollback/versionlock review branches, plus `main`, also run the application integration tests. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
 
 ## License
 

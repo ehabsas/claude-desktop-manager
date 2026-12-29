@@ -84,13 +84,7 @@ def atomic_write(path, content, mode):
 def ensure_repository():
     require_root()
     safe_directory(CACHE_DIR, 0o755)
-    backup = CACHE_DIR / ".builds.previous"
-    if backup.is_symlink():
-        raise RuntimeError(f"Unsafe repository backup path: {backup}")
-    if not REPO_DIR.exists() and backup.is_dir():
-        os.replace(backup, REPO_DIR)
     safe_directory(REPO_DIR, 0o755)
-    cleanup_interrupted_publications()
     safe_directory(GPG_HOME, 0o700)
     safe_directory(PUBLIC_KEY.parent, 0o755)
     safe_directory(REPO_CONFIG.parent, 0o755)
@@ -131,25 +125,6 @@ def ensure_repository():
     return fingerprint
 
 
-def cleanup_interrupted_publications():
-    """Remove abandoned staging data and discard backups after a completed swap."""
-    backup = CACHE_DIR / ".builds.previous"
-    if backup.is_symlink():
-        raise RuntimeError(f"Unsafe repository backup path: {backup}")
-    if backup.exists():
-        if not backup.is_dir():
-            raise RuntimeError(f"Unsafe repository backup path: {backup}")
-        if REPO_DIR.exists():
-            shutil.rmtree(backup)
-        else:
-            os.replace(backup, REPO_DIR)
-
-    for staging in CACHE_DIR.glob(".builds.new.*"):
-        if staging.is_symlink() or not staging.is_dir():
-            raise RuntimeError(f"Unsafe repository staging path: {staging}")
-        shutil.rmtree(staging)
-
-
 def copy_package(source, destination):
     """Copy an RPM into the public repository with readable file permissions."""
     shutil.copy2(source, destination)
@@ -188,6 +163,7 @@ def sign_package(path, fingerprint):
     verify_signature(path)
 
 
+
 def publish(source):
     fingerprint = ensure_repository()
     source = Path(source)
@@ -196,50 +172,40 @@ def publish(source):
     info = package_info(source)
     sign_package(source, fingerprint)
 
-    candidates = []
-    for existing in REPO_DIR.glob("*.rpm"):
-        if existing.is_symlink() or not existing.is_file():
-            raise RuntimeError(f"Unsafe entry in local repository: {existing}")
-        item = package_info(existing)
+    destination = REPO_DIR / source.name
+    if destination.exists() or destination.is_symlink():
+        raise RuntimeError(f"Package already exists in local repository: {destination}")
+
+    existing = []
+    for path in REPO_DIR.glob("*.rpm"):
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"Unsafe entry in local repository: {path}")
+        item = package_info(path)
         if item[3] == info[3]:
-            verify_signature(existing)
-            candidates.append(item)
-    candidates = [item for item in candidates if item[:3] != info[:3]]
-    candidates.append(info)
-    candidates.sort(key=functools.cmp_to_key(compare), reverse=True)
-    candidates = candidates[:2]
+            verify_signature(path)
+            if item[:3] != info[:3]:
+                existing.append(item)
 
-    staging = Path(tempfile.mkdtemp(prefix=".builds.new.", dir=CACHE_DIR))
-    backup = CACHE_DIR / ".builds.previous"
+    copy_package(source, destination)
     try:
-        for item in candidates:
-            copy_package(item[4], staging / item[4].name)
-        run(["createrepo_c", "--database", staging])
-        repomd = staging / "repodata" / "repomd.xml"
-        if not repomd.is_file() or repomd.stat().st_size == 0:
-            raise RuntimeError("createrepo_c did not produce valid repository metadata")
-        for package in staging.glob("*.rpm"):
-            verify_signature(package)
-        os.chmod(staging, 0o755)
+        run(["createrepo_c", "--database", REPO_DIR])
+    except (OSError, subprocess.CalledProcessError):
+        destination.unlink(missing_ok=True)
+        raise
 
-        if backup.is_symlink():
-            raise RuntimeError(f"Unsafe repository backup path: {backup}")
-        if backup.exists():
-            if not backup.is_dir():
-                raise RuntimeError(f"Unsafe repository backup path: {backup}")
-            shutil.rmtree(backup)
-        os.replace(REPO_DIR, backup)
-        try:
-            os.replace(staging, REPO_DIR)
-        except BaseException:
-            os.replace(backup, REPO_DIR)
-            raise
-        shutil.rmtree(backup)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging)
+    candidates = existing + [info]
+    candidates.sort(key=functools.cmp_to_key(compare), reverse=True)
+    keep = {item[4].name for item in candidates[:2]}
+    removed = False
+    for item in existing:
+        if item[4].name not in keep:
+            item[4].unlink()
+            removed = True
+
+    if removed:
+        run(["createrepo_c", "--database", REPO_DIR])
+
     print(f"Published signed {info[1]}-{info[2]}.{info[3]} to {REPO_DIR}")
-
 
 def contains(epoch, version, release, arch):
     if not REPO_DIR.is_dir() or REPO_DIR.is_symlink():

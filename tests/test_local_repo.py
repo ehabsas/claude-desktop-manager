@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 Ehab El-Gedawy
 import importlib.util
-import os
 import subprocess
 import tempfile
 import unittest
@@ -44,52 +43,8 @@ class LocalRepositoryTests(unittest.TestCase):
             self.assertEqual(destination.read_bytes(), b"rpm")
             self.assertEqual(destination.stat().st_mode & 0o777, 0o644)
 
-    def test_interrupted_publish_cleanup_removes_abandoned_staging_directories(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            repo = root / "builds"
-            repo.mkdir()
-            staging = root / ".builds.new.abandoned"
-            staging.mkdir()
-            (staging / "partial.rpm").write_bytes(b"partial")
 
-            with patch.object(local_repo, "CACHE_DIR", root), patch.object(local_repo, "REPO_DIR", repo):
-                local_repo.cleanup_interrupted_publications()
-
-            self.assertFalse(staging.exists())
-            self.assertTrue(repo.is_dir())
-
-    def test_interrupted_swap_restores_backup_when_repository_is_missing(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            backup = root / ".builds.previous"
-            backup.mkdir()
-            (backup / "old.rpm").write_bytes(b"old")
-            repo = root / "builds"
-
-            with patch.object(local_repo, "CACHE_DIR", root), patch.object(local_repo, "REPO_DIR", repo):
-                local_repo.cleanup_interrupted_publications()
-
-            self.assertTrue((repo / "old.rpm").is_file())
-            self.assertFalse(backup.exists())
-
-    def test_interrupted_swap_discards_backup_after_new_repository_is_present(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            repo = root / "builds"
-            repo.mkdir()
-            (repo / "new.rpm").write_bytes(b"new")
-            backup = root / ".builds.previous"
-            backup.mkdir()
-            (backup / "old.rpm").write_bytes(b"old")
-
-            with patch.object(local_repo, "CACHE_DIR", root), patch.object(local_repo, "REPO_DIR", repo):
-                local_repo.cleanup_interrupted_publications()
-
-            self.assertTrue((repo / "new.rpm").is_file())
-            self.assertFalse(backup.exists())
-
-    def test_failed_createrepo_keeps_current_repository_and_cleans_staging(self):
+    def test_failed_createrepo_removes_only_the_new_package(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             repo = root / "builds"
@@ -101,11 +56,10 @@ class LocalRepositoryTests(unittest.TestCase):
 
             def fake_package_info(path):
                 path = Path(path)
-                version = "2.0" if path == source else "1.0"
+                version = "2.0" if path == source or path.name == "new.rpm" else "1.0"
                 return ("0", version, "1", "x86_64", path)
 
-            with patch.object(local_repo, "CACHE_DIR", root), \
-                 patch.object(local_repo, "REPO_DIR", repo), \
+            with patch.object(local_repo, "REPO_DIR", repo), \
                  patch.object(local_repo, "ensure_repository", return_value="test-key"), \
                  patch.object(local_repo, "package_info", side_effect=fake_package_info), \
                  patch.object(local_repo, "sign_package"), \
@@ -116,7 +70,39 @@ class LocalRepositoryTests(unittest.TestCase):
 
             self.assertEqual(old_rpm.read_bytes(), b"old")
             self.assertFalse((repo / "new.rpm").exists())
-            self.assertEqual(list(root.glob(".builds.new.*")), [])
+
+    def test_successful_publish_keeps_latest_two_and_refreshes_metadata_after_pruning(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / "builds"
+            repo.mkdir()
+            old_rpms = []
+            for version in ("1.0", "2.0"):
+                path = repo / f"claude-{version}.rpm"
+                path.write_bytes(version.encode())
+                old_rpms.append(path)
+            source = root / "claude-3.0.rpm"
+            source.write_bytes(b"3.0")
+
+            def fake_package_info(path):
+                path = Path(path)
+                version = path.name.split("-")[1].removesuffix(".rpm")
+                return ("0", version, "1", "x86_64", path)
+
+            with patch.object(local_repo, "REPO_DIR", repo), \
+                 patch.object(local_repo, "ensure_repository", return_value="test-key"), \
+                 patch.object(local_repo, "package_info", side_effect=fake_package_info), \
+                 patch.object(local_repo, "sign_package"), \
+                 patch.object(local_repo, "verify_signature"), \
+                 patch.object(local_repo, "run") as run:
+                local_repo.publish(source)
+
+            self.assertFalse(old_rpms[0].exists())
+            self.assertTrue(old_rpms[1].exists())
+            self.assertTrue((repo / "claude-3.0.rpm").is_file())
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[0].args[0], ["createrepo_c", "--database", repo])
+            self.assertEqual(run.call_args_list[1].args[0], ["createrepo_c", "--database", repo])
 
 
 if __name__ == "__main__":

@@ -17,19 +17,39 @@ The manager is architecture-independent (noarch). The Claude Desktop application
 
 ## Commands
 
-Build and install Claude Desktop:
+Build the latest Claude Desktop RPM and publish it locally without installing:
+
+    sudo claude-desktop-manager build
+
+Install Claude Desktop from the signed local DNF repository:
 
     sudo claude-desktop-manager install
+
+Ask before the DNF transaction (the default answer is No):
+
+    sudo claude-desktop-manager install --confirm
 
 Check the latest stable upstream version without building:
 
     claude-desktop-manager check
 
-Build and install an update only when Anthropic has published a newer version:
+Build and update only when Anthropic has published a newer version:
 
     sudo claude-desktop-manager update
 
-The manager installs the local RPM build dependencies on first use. It downloads only the official DEB package matching the current host architecture, generates a Fedora- and architecture-specific SPEC, and builds and installs that native RPM.
+Ask before updating:
+
+    sudo claude-desktop-manager update --confirm
+
+Inspect the local repository and retained versions:
+
+    claude-desktop-manager repo
+
+Roll back to the previous retained version:
+
+    sudo claude-desktop-manager rollback
+
+The manager installs the local RPM build dependencies on first use. It downloads only the official DEB package matching the current host architecture, generates a Fedora- and architecture-specific SPEC, and builds and signs that native RPM. Install and update use the same build-and-publish path, then install through DNF's local repository.
 
 ## Optional automatic updates
 
@@ -67,14 +87,17 @@ All build scripts are shipped inside the manager RPM under /usr/libexec/claude-d
 
 The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
 
-Build dependencies are installed through DNF when an install or update is requested. The build workspace is created below the root-owned manager cache and removed after the operation. The RPM build tree is handed to the unprivileged `nobody` account; only metadata verification and DNF package installation run as root. DNF transactions are not wrapped in an external kill timeout, avoiding forced interruption while RPM is modifying the package database.
+Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the unprivileged `nobody` account. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after the replacement repository metadata has been generated and validated. Install and update use this repository rather than installing an RPM by direct file path.
 
 ## Security notes
 
 - Installation and update require root; check is read-only and does not require root.
-- Install/update operations are serialized using a root-owned lock file with mode 0600.
-- The manager never downgrades an installed package.
+- Install, update, build, and rollback operations are serialized using a root-owned lock file with mode 0600.
+- The manager never downgrades an installed package during update; rollback is an explicit command.
 - The downloaded DEBs are authenticated using Anthropic's signed APT metadata and SHA-256 digests.
+- Each device creates and retains its own root-only GPG private key under `/etc/claude-desktop-manager/gnupg/`; the public key is installed under `/etc/pki/rpm-gpg/`.
+- Back up the private key securely if you need to preserve trust across a system reinstall. If it is lost, previously signed local RPMs cannot be verified with a newly generated key.
+- Every locally built RPM is signed and signature-checked before it enters the local repository. DNF enforces `gpgcheck=1`; repository metadata itself is not separately signed.
 - The manager validates the generated RPM and delegates installation to DNF. It does not unpack application files manually.
 - The application payload is proprietary software supplied by Anthropic. This project's GPL license applies to the manager and its build scripts only; it does not relicense Claude Desktop or grant redistribution rights to Anthropic's application.
 - This project is community-maintained and is not affiliated with or endorsed by Anthropic. Users remain subject to Anthropic's applicable terms when using Claude Desktop.
@@ -95,18 +118,19 @@ Build the manager RPM and SRPM using the packaging SPEC in packaging/claude-desk
 
 ## Release workflow
 
-The GitHub Actions release workflow validates the manager before publishing it. A push that changes the package Version or Release requests COPR publication automatically; other pushes run validation only. Manual runs can explicitly request COPR publication:
+The GitHub Actions release workflow validates the manager before publishing it. Superseded build, integration, and publish-decision jobs are cancelled per branch; a COPR submission/monitor that has already started is deliberately isolated so a later push cannot interrupt an in-flight COPR build. A push that changes the package Version or Release requests COPR publication automatically; other pushes run validation only. Manual runs can explicitly request COPR publication:
 
 1. Builds the manager RPM and SRPM in Fedora 45 and runs the unit, shell, and packaging checks.
 2. On pushes to `main`, installs the freshly built manager RPM in clean Fedora 45 x86_64 and aarch64 environments.
-3. Runs the manager's real `install` command on both architectures, which downloads and verifies Anthropic's signed package metadata, builds the native Claude Desktop RPM, installs it with DNF, verifies that the package is installed, and removes it after the test.
-4. Only after both end-to-end install tests succeed, submits the manager SRPM to COPR when publishing is requested.
-5. Monitors all four COPR chroots: `fedora-44-x86_64`, `fedora-44-aarch64`, `fedora-45-x86_64`, and `fedora-45-aarch64`.
-6. After every chroot succeeds, independently checks the public repository metadata for the exact noarch package version/release in all four repositories, then verifies the complete RPM download size and SHA-256 and queries its embedded name, version, release, and architecture.
+3. Runs the manager's real `install` command on both architectures, which downloads and verifies Anthropic's signed package metadata, builds and GPG-signs the native Claude Desktop RPM, publishes it to the local DNF repository, installs it through DNF, verifies the installed package and sandbox permissions, and removes it after the test.
+4. Uploads the resulting signed Claude Desktop RPM from each architecture integration job as a separate 14-day artifact.
+5. Only after both end-to-end install tests succeed, submits the manager SRPM to COPR when publishing is requested.
+6. Monitors all four COPR chroots: `fedora-44-x86_64`, `fedora-44-aarch64`, `fedora-45-x86_64`, and `fedora-45-aarch64`.
+7. After every chroot succeeds, independently checks the public repository metadata for the exact noarch package version/release in all four repositories, then verifies the complete RPM download size and SHA-256 and queries its embedded name, version, release, and architecture.
 
 The end-to-end application test currently covers Fedora 45 on x86_64 and aarch64. Passing it does not by itself certify every supported Fedora version or other Red Hat-family distribution. COPR build and repository-visibility coverage targets Fedora 44/45 on both architectures.
 
-Pull requests and pushes to non-main branches run the unit/security checks and build/validate the SRPM only; they do not run the application integration tests or submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch workflow runs are isolated by commit SHA so later pushes cannot cancel an in-progress COPR monitor. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
+Pull requests and pushes to most non-main branches run the unit/security checks and build/validate the SRPM only. The dedicated security-and-packaging review branch and `main` also run the application integration tests. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
 
 ## License
 

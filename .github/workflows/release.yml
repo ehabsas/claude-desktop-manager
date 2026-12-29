@@ -25,14 +25,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # Main runs are isolated per commit so later pushes cannot cancel COPR monitoring.
-  # Feature branches and pull requests still cancel superseded validation runs.
-  group: claude-desktop-manager-${{ github.ref == 'refs/heads/main' && github.sha || format('{0}-{1}', github.event.pull_request.head.repo.full_name || github.repository, github.event.pull_request.head.ref || github.ref_name) }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
-
 jobs:
   build:
+    concurrency:
+      group: claude-desktop-manager-${{ github.ref }}-build
+      cancel-in-progress: true
     name: Build, lint, and test noarch RPM
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -66,6 +63,7 @@ jobs:
               install -m0644 scripts/fetch_deb.py rpmbuild/SOURCES/
               install -m0644 scripts/deb2rpm.py rpmbuild/SOURCES/
               install -m0755 scripts/validate-rpm.sh rpmbuild/SOURCES/
+              install -m0644 scripts/local-repo.py rpmbuild/SOURCES/
               install -m0644 packaging/claude-desktop-manager.spec rpmbuild/SPECS/
               rpmbuild -ba --define "_topdir /work/rpmbuild" rpmbuild/SPECS/claude-desktop-manager.spec
               mapfile -t srpms < <(find rpmbuild/SRPMS -type f -name "*.src.rpm")
@@ -78,6 +76,7 @@ jobs:
               rpm -qp --requires "${rpms[0]}" | sort
               rpm -qpl "${rpms[0]}" | sort
               rpm -qpl "${rpms[0]}" | grep -Fq "/usr/share/licenses/claude-desktop-manager/LICENSE"
+              rpm -qpl "${rpms[0]}" | grep -Fq "/usr/libexec/claude-desktop-manager/local-repo.py"
               rpm -qp --scripts "${rpms[0]}"
               cp "${rpms[0]}" /work/dist/
               cd /work
@@ -93,6 +92,9 @@ jobs:
 
 
   integration-build:
+    concurrency:
+      group: claude-desktop-manager-${{ github.ref }}-integration-x86_64
+      cancel-in-progress: true
     if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 x86_64)
     needs: build
@@ -109,7 +111,7 @@ jobs:
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
           test "${#manager_rpms[@]}" -eq 1
           docker run --rm \
-            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist" \
             fedora:45 bash -euo pipefail -c '
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
               test "${#manager_rpms[@]}" -eq 1
@@ -124,6 +126,12 @@ jobs:
               echo "Installed application package: $installed"
               [[ "$installed" == claude-desktop\ *\ x86_64 ]]
               rpm -V claude-desktop
+              repo_dir="/var/cache/claude-desktop-manager/builds"
+              test -s "$repo_dir/repodata/repomd.xml"
+              rpmkeys --checksig --verbose "$repo_dir"/*.rpm
+              grep -Fq "gpgcheck=1" /etc/yum.repos.d/claude-desktop-manager-local.repo
+              test "$(stat -c "%a" /etc/claude-desktop-manager/gnupg)" = "700"
+              test "$(stat -c "%a" /etc/pki/rpm-gpg/RPM-GPG-KEY-CLAUDE-DESKTOP-MANAGER)" = "644"
               sandbox_path="/usr/lib/claude-desktop/chrome-sandbox"
               test -f "$sandbox_path"
               test "$(stat -c "%a %U %G" "$sandbox_path")" = "4755 root root"
@@ -137,12 +145,24 @@ jobs:
                 fi
               done < <(rpm -q --dump claude-desktop)
               [[ "$found" == true ]]
+              mkdir -p /dist/claude-desktop-rpm
+              cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
+              mkdir -p /dist/claude-desktop-rpm
+              cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '
-
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: claude-desktop-rpm-fedora45-x86_64
+          path: dist/claude-desktop-rpm/*.rpm
+          if-no-files-found: error
+          retention-days: 14
 
   integration-build-aarch64:
+    concurrency:
+      group: claude-desktop-manager-${{ github.ref }}-integration-aarch64
+      cancel-in-progress: true
     if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/fix/security-and-packaging-review') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Build and install Claude Desktop locally (Fedora 45 aarch64)
     needs: build
@@ -159,7 +179,7 @@ jobs:
           mapfile -t manager_rpms < <(find dist -maxdepth 1 -type f -name 'claude-desktop-manager-*.noarch.rpm')
           test "${#manager_rpms[@]}" -eq 1
           docker run --platform linux/arm64 --rm \
-            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist" \
             fedora:45 bash -euo pipefail -c '
               mapfile -t manager_rpms < <(find /dist -maxdepth 1 -type f -name "claude-desktop-manager-*.noarch.rpm")
               test "${#manager_rpms[@]}" -eq 1
@@ -174,6 +194,12 @@ jobs:
               echo "Installed application package: $installed"
               [[ "$installed" == claude-desktop\ *\ aarch64 ]]
               rpm -V claude-desktop
+              repo_dir="/var/cache/claude-desktop-manager/builds"
+              test -s "$repo_dir/repodata/repomd.xml"
+              rpmkeys --checksig --verbose "$repo_dir"/*.rpm
+              grep -Fq "gpgcheck=1" /etc/yum.repos.d/claude-desktop-manager-local.repo
+              test "$(stat -c "%a" /etc/claude-desktop-manager/gnupg)" = "700"
+              test "$(stat -c "%a" /etc/pki/rpm-gpg/RPM-GPG-KEY-CLAUDE-DESKTOP-MANAGER)" = "644"
               sandbox_path="/usr/lib/claude-desktop/chrome-sandbox"
               test -f "$sandbox_path"
               test "$(stat -c "%a %U %G" "$sandbox_path")" = "4755 root root"
@@ -187,11 +213,22 @@ jobs:
                 fi
               done < <(rpm -q --dump claude-desktop)
               [[ "$found" == true ]]
+              mkdir -p /dist/claude-desktop-rpm
+              cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: claude-desktop-rpm-fedora45-aarch64
+          path: dist/claude-desktop-rpm/*.rpm
+          if-no-files-found: error
+          retention-days: 14
 
   decide-copr-publish:
+    concurrency:
+      group: claude-desktop-manager-${{ github.ref }}-publish-decision
+      cancel-in-progress: true
     if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: Decide whether COPR publishing is requested
     needs: build
@@ -280,7 +317,7 @@ jobs:
             -e COPR_CONFIG \
             -e PACKAGE_VERSION \
             -e PACKAGE_RELEASE \
-            -v "${GITHUB_WORKSPACE}/dist:/dist:ro" \
+            -v "${GITHUB_WORKSPACE}/dist:/dist" \
             -v "${GITHUB_WORKSPACE}/scripts/monitor-copr-build.sh:/usr/local/bin/monitor-copr-build.sh:ro" \
             -v "${GITHUB_WORKSPACE}/scripts/verify-copr-repo.py:/usr/local/bin/verify-copr-repo.py:ro" \
             fedora:45 bash -euo pipefail -c '

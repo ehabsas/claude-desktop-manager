@@ -79,12 +79,20 @@ fi
 
 if [[ "$EUID" -eq 0 ]]; then
     require_tools() { :; }
-    with_operation_lock() { DISPATCHED_MODE="$1"; }
+    with_operation_lock() { DISPATCHED_MODE="$1"; DISPATCHED_CONFIRM="$2"; }
     DISPATCHED_MODE=""
-    main install
+    DISPATCHED_CONFIRM=""
+    main install --confirm
     assert_eq "$DISPATCHED_MODE" "install" "CLI dispatch routes install"
+    assert_eq "$DISPATCHED_CONFIRM" "true" "install --confirm enables confirmation"
     main update
     assert_eq "$DISPATCHED_MODE" "update" "CLI dispatch routes update"
+    assert_eq "$DISPATCHED_CONFIRM" "false" "update is non-interactive by default"
+    main build
+    assert_eq "$DISPATCHED_MODE" "build" "CLI dispatch routes build"
+    main rollback --confirm
+    assert_eq "$DISPATCHED_MODE" "rollback" "CLI dispatch routes rollback"
+    assert_eq "$DISPATCHED_CONFIRM" "true" "rollback --confirm enables confirmation"
     ensure_lock_file() { fail "check must not acquire the operation lock"; }
     show_status() { CHECK_CALLED=yes; }
     CHECK_CALLED=""

@@ -42,7 +42,7 @@ require_tools() {
     done
     python3 -c 'import rpm' >/dev/null 2>&1 || die "python3-rpm bindings are required."
     [[ -f "$LIBEXEC_DIR/fetch_deb.py" && -f "$LIBEXEC_DIR/deb2rpm.py" \
-        && -x "$LIBEXEC_DIR/validate-rpm.sh" ]] \
+        && -x "$LIBEXEC_DIR/validate-rpm.sh" && -f "$LIBEXEC_DIR/local-repo.py" ]] \
         || die "The packaged build scripts are missing from $LIBEXEC_DIR."
     log "Required commands and packaged build scripts are available."
 }
@@ -203,8 +203,8 @@ ensure_build_dependencies() {
     local tool
     step "Installing local RPM build dependencies"
     dnf --setopt=timeout=30 --setopt=retries=2 -y install \
-        binutils dnf-plugins-core findutils grep gzip make rpm-build tar xz zstd bzip2 sed
-    for tool in rpmbuild ar tar zstd find grep sed timeout runuser; do
+        binutils createrepo_c dnf-plugins-core findutils grep gzip make rpm-build rpm-sign tar xz zstd bzip2 sed
+    for tool in rpmbuild rpmsign rpmkeys createrepo_c ar tar zstd find grep sed timeout runuser; do
         command -v "$tool" >/dev/null 2>&1 || die "Build dependency did not provide required command: $tool"
     done
     dnf repoquery --help >/dev/null 2>&1 || die "DNF repoquery is unavailable after installing dnf-plugins-core."
@@ -247,14 +247,15 @@ validate_built_rpm() {
     bash "$LIBEXEC_DIR/validate-rpm.sh" "$rpm_file" "$arch"
 }
 
-build_and_install() {
+build_and_publish() {
     local mode="$1" fedora="$2" arch="$3" deb_arch="$4" version="$5" current expected
     local installed_epoch installed_version installed_release comparison
     local deb_file topdir rpm_file payload_archive size size_human
     local -a rpms=()
     local candidate_epoch candidate_version candidate_release
-    [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
-    current="$(installed_label)"
+    [[ "$mode" == build || "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
+    current=""
+    if [[ "$mode" != build ]]; then current="$(installed_label)"; fi
     if [[ -n "$current" ]]; then
         read -r installed_epoch installed_version installed_release <<< "$current"
         expected="$(rpm_evr_for_upstream "$version" "$fedora")"
@@ -262,11 +263,14 @@ build_and_install() {
         comparison="$(rpm_label_compare "$candidate_epoch" "$candidate_version" "$candidate_release" \
             "$installed_epoch" "$installed_version" "$installed_release")"
         if [[ "$comparison" -eq 0 ]]; then
-            log "Claude Desktop is already at $candidate_version-$candidate_release; nothing to do."
-            return 0
+            if python3 "$LIBEXEC_DIR/local-repo.py" contains "$candidate_epoch" "$candidate_version" "$candidate_release" "$arch"; then
+                log "Claude Desktop is already installed and present in the signed local repository."
+                return 2
+            fi
+            log "The installed version is missing from the local repository; rebuilding it locally."
         elif [[ "$comparison" -lt 0 ]]; then
             log "Installed RPM $current is newer than Anthropic stable; refusing downgrade."
-            return 0
+            return 2
         fi
         log "A newer upstream package is available: $current -> $candidate_version-$candidate_release."
     else
@@ -305,37 +309,77 @@ build_and_install() {
     step "Validating the locally built RPM and its Fedora dependencies"
     validate_built_rpm "$rpm_file" "$fedora" "$arch" "$version"
 
-    step "Installing the locally built Claude Desktop RPM with DNF"
-    dnf --setopt=timeout=30 --setopt=retries=2 -y install "$rpm_file"
-    log "Claude Desktop $version was built locally and installed successfully."
+    step "Signing and publishing the validated RPM to the local DNF repository"
+    python3 "$LIBEXEC_DIR/local-repo.py" publish "$rpm_file"
+    log "Claude Desktop $version was built, signed, and published to the local repository."
+}
+
+confirm_transaction() {
+    local action="$1" confirm="${2:-false}" answer
+    [[ "$confirm" == true ]] || return 0
+    [[ -t 0 ]] || die "--confirm requires an interactive terminal."
+    printf "Proceed with Claude Desktop %s? [y/N] " "$action" >&2
+    IFS= read -r answer || answer=""
+    case "$answer" in y|Y|yes|YES|Yes) return 0 ;; *) log "Operation cancelled by user."; return 1 ;; esac
 }
 
 install_or_update() {
-    local mode="$1" fedora arch deb_arch version
-    [[ "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
+    local mode="$1" confirm="${2:-false}" fedora arch deb_arch version
     step "Detecting Fedora version and system architecture"
     read -r fedora arch < <(platform)
     deb_arch="$(deb_arch_for_rpm "$arch")"
-    log "Detected Fedora $fedora / $arch (Anthropic architecture: $deb_arch)."
     validate_cache_dir
     create_workspace "$WORK_DIR"
     step "Checking Anthropic's latest stable package for $deb_arch"
     version="$(load_upstream_metadata "$deb_arch")"
-    log "Latest stable Anthropic version: $version"
-    build_and_install "$mode" "$fedora" "$arch" "$deb_arch" "$version"
-    step "Finished"
+    if [[ "$mode" == update && -z "$(installed_label)" ]]; then mode=install; fi
+    if build_and_publish "$mode" "$fedora" "$arch" "$deb_arch" "$version"; then :; else
+        local build_status=$?
+        [[ "$build_status" -eq 2 ]] && return 0
+        return "$build_status"
+    fi
+    if ! confirm_transaction "$mode" "$confirm"; then return 0; fi
+    if [[ "$mode" == install ]]; then
+        step "Installing Claude Desktop from the signed local DNF repository"
+        dnf --setopt=timeout=30 --setopt=retries=2 -y install claude-desktop
+    else
+        step "Updating Claude Desktop from the signed local DNF repository"
+        dnf --setopt=timeout=30 --setopt=retries=2 -y upgrade claude-desktop
+    fi
+}
+
+build_latest() {
+    local fedora arch deb_arch version
+    read -r fedora arch < <(platform)
+    deb_arch="$(deb_arch_for_rpm "$arch")"
+    validate_cache_dir
+    create_workspace "$WORK_DIR"
+    version="$(load_upstream_metadata "$deb_arch")"
+    build_and_publish build "$fedora" "$arch" "$deb_arch" "$version"
+}
+
+rollback() {
+    local confirm="${1:-false}"
+    python3 "$LIBEXEC_DIR/local-repo.py" status
+    if ! confirm_transaction "rollback to the previous version" "$confirm"; then return 0; fi
+    dnf --setopt=timeout=30 --setopt=retries=2 -y downgrade claude-desktop
 }
 
 usage() {
     cat <<'EOF'
-Usage: claude-desktop-manager <command>
+Usage: claude-desktop-manager <command> [options]
 Commands:
-  install   Download, verify, build, and install Claude Desktop locally.
-  update    Build and install only when Anthropic publishes a newer version.
-  check     Verify signed upstream metadata and display the available version.
-  help      Show this help.
+  build                 Build, sign, and publish the latest RPM without installing.
+  install [--confirm]   Build and install Claude Desktop from the local DNF repository.
+  update [--confirm]    Build and update Claude Desktop from the local DNF repository.
+  repo                  Show locally available signed package versions.
+  rollback [--confirm]  Downgrade to the previous locally retained version.
+  check                 Verify signed upstream metadata and display the available version.
+  help                  Show this help.
 
-The manager builds a native Fedora RPM from Anthropic's official APT packages.
+--confirm asks before the DNF transaction; the default answer is No.
+Install and update run without prompting when --confirm is omitted.
+The local repository retains the two newest successfully published RPM versions.
 EOF
 }
 
@@ -345,20 +389,34 @@ with_operation_lock() {
         trap cleanup EXIT
         exec 9<>"$LOCK_FILE"
         flock -n 9 || die "Another operation is already running."
-        install_or_update "$1"
+        case "$1" in
+            install|update) install_or_update "$1" "$2" ;;
+            build) build_latest ;;
+            rollback) rollback "$2" ;;
+        esac
     )
 }
 
 main() {
     require_tools
-    case "${1:-help}" in
-        install|update)
+    local command="${1:-help}" confirm=false
+    shift || true
+    while (($#)); do
+        case "$1" in
+            --confirm) confirm=true ;;
+            *) die "Unknown option: $1" ;;
+        esac
+        shift
+    done
+    case "$command" in
+        install|update|build|rollback)
             [[ "$EUID" -eq 0 ]] || die "Run this command with sudo."
-            with_operation_lock "$1"
+            with_operation_lock "$command" "$confirm"
             ;;
+        repo) python3 "$LIBEXEC_DIR/local-repo.py" status ;;
         check) show_status ;;
         help|-h|--help) usage ;;
-        *) usage >&2; die "Unknown command: $1" ;;
+        *) usage >&2; die "Unknown command: $command" ;;
     esac
 }
 

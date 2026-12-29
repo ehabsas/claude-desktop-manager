@@ -163,7 +163,6 @@ def sign_package(path, fingerprint):
     verify_signature(path)
 
 
-
 def publish(source):
     fingerprint = ensure_repository()
     source = Path(source)
@@ -177,14 +176,16 @@ def publish(source):
         raise RuntimeError(f"Package already exists in local repository: {destination}")
 
     existing = []
+    candidates = []
     for path in REPO_DIR.glob("*.rpm"):
         if path.is_symlink() or not path.is_file():
             raise RuntimeError(f"Unsafe entry in local repository: {path}")
         item = package_info(path)
         if item[3] == info[3]:
             verify_signature(path)
+            existing.append(item)
             if item[:3] != info[:3]:
-                existing.append(item)
+                candidates.append(item)
 
     copy_package(source, destination)
     try:
@@ -193,7 +194,7 @@ def publish(source):
         destination.unlink(missing_ok=True)
         raise
 
-    candidates = existing + [info]
+    candidates.append(info)
     candidates.sort(key=functools.cmp_to_key(compare), reverse=True)
     keep = {item[4].name for item in candidates[:2]}
     removed = False

@@ -19,6 +19,7 @@ from scripts.deb2rpm import (
     convert_debian_dependencies,
     control_fields,
     decompress_data_archive,
+    desktop_integration_targets,
     extract_changelog,
     filter_data_archive,
     resolve_fedora_package,
@@ -390,6 +391,53 @@ class DebianMetadataTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(marker.exists())
+
+    def test_desktop_integration_resources_are_installed_at_system_paths(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            resources = {
+                "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.search-provider.ini":
+                    b"[Shell Search Provider]\\n",
+                "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.SearchProvider.service":
+                    b"[D-BUS Service]\\n",
+                "usr/lib/claude-desktop/resources/linux-mime/com.anthropic.Claude.xml":
+                    b"<mime-info/>\\n",
+            }
+            with tarfile.open(source, "w") as archive:
+                for name, content in resources.items():
+                    member = tarfile.TarInfo(name)
+                    member.mode = 0o600
+                    member.size = len(content)
+                    archive.addfile(member, io.BytesIO(content))
+
+            listing = filter_data_archive(source, destination, require_desktop_integration=True)
+            expected = {
+                "usr/share/gnome-shell/search-providers/com.anthropic.Claude.search-provider.ini":
+                    resources["usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.search-provider.ini"],
+                "usr/share/dbus-1/services/com.anthropic.Claude.SearchProvider.service":
+                    resources["usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.SearchProvider.service"],
+                "usr/share/mime/packages/com.anthropic.Claude.xml":
+                    resources["usr/lib/claude-desktop/resources/linux-mime/com.anthropic.Claude.xml"],
+            }
+            self.assertTrue(set(expected).issubset({name.removeprefix("./") for name in listing}))
+            with tarfile.open(destination, "r:gz") as archive:
+                for name, content in expected.items():
+                    member = archive.getmember(name)
+                    self.assertEqual(member.mode & 0o777, 0o644)
+                    self.assertEqual(archive.extractfile(member).read(), content)
+
+    def test_required_desktop_integration_resources_fail_closed_when_missing(self):
+        with self.assertRaisesRegex(RuntimeError, "missing required desktop integration resources"):
+            desktop_integration_targets(["usr/lib/claude-desktop/claude-desktop"], required=True)
+
+    def test_desktop_integration_target_collision_fails_closed(self):
+        listing = [
+            "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.search-provider.ini",
+            "usr/share/gnome-shell/search-providers/com.anthropic.Claude.search-provider.ini",
+        ]
+        with self.assertRaisesRegex(RuntimeError, "already contains generated desktop integration path"):
+            desktop_integration_targets(listing)
 
     def test_rpm_file_list_does_not_claim_shared_parent_directories(self):
         entries = rpm_file_entries(

@@ -4,6 +4,7 @@
 """Convert Anthropic's official Claude Desktop DEB into an RPM SPEC."""
 
 import argparse
+import copy
 import gzip
 import io
 import posixpath
@@ -28,6 +29,17 @@ ARCHIVE_PROCESSING_TIMEOUT_SECONDS = 300
 ARCHIVE_READ_CHUNK_SIZE = 1024 * 1024
 MAX_CHANGELOG_SIZE = 4 * 1024 * 1024
 CHANGELOG_TIMEOUT_SECONDS = 30
+
+DESKTOP_INTEGRATION_FILES = {
+    "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.search-provider.ini":
+        "usr/share/gnome-shell/search-providers/com.anthropic.Claude.search-provider.ini",
+    "usr/lib/claude-desktop/resources/gnome-search-provider/com.anthropic.Claude.SearchProvider.service":
+        "usr/share/dbus-1/services/com.anthropic.Claude.SearchProvider.service",
+    "usr/lib/claude-desktop/resources/linux-mime/com.anthropic.Claude.xml":
+        "usr/share/mime/packages/com.anthropic.Claude.xml",
+}
+MAX_DESKTOP_INTEGRATION_FILE_SIZE = 64 * 1024
+
 
 ARCHIVE_DECOMPRESSORS = {
     ".tar.zst": ("zstd", "-q", "-d", "-c"),
@@ -377,11 +389,37 @@ def is_critical_payload_member(member, normalized):
     return any(normalized == root or normalized.startswith(root + "/") for root in critical_roots)
 
 
-def filter_data_archive(source, destination):
+def desktop_integration_targets(archive_listing, *, required=False):
+    """Map upstream integration resources to their system registration paths."""
+    available = {
+        name.removeprefix("./").rstrip("/")
+        for name in archive_listing
+    }
+    targets = {}
+    missing = []
+    for source, target in DESKTOP_INTEGRATION_FILES.items():
+        if source not in available:
+            missing.append(source)
+            continue
+        if target in available:
+            raise RuntimeError(
+                f"DEB payload already contains generated desktop integration path: {target}"
+            )
+        targets[source] = target
+    if required and missing:
+        raise RuntimeError(
+            "DEB payload is missing required desktop integration resources: "
+            + ", ".join(missing)
+        )
+    return targets
+
+
+def filter_data_archive(source, destination, *, require_desktop_integration=False):
     """Repack the bounded, validated DEB payload without RPM-unsafe filenames."""
     destination = Path(destination)
     deadline = time.monotonic() + ARCHIVE_PROCESSING_TIMEOUT_SECONDS
     skipped = []
+    integration_targets = {}
 
     def copy_members(archive, output):
         for member in archive:
@@ -404,23 +442,50 @@ def filter_data_archive(source, destination):
                 payload = archive.extractfile(member)
                 if payload is None:
                     raise RuntimeError(f"Could not read regular DEB archive member: {member.name}")
-                with payload:
-                    output.addfile(
-                        member,
-                        DeadlineReader(
+                normalized = member.name.removeprefix("./").rstrip("/")
+                if normalized in integration_targets:
+                    with payload:
+                        content = read_limited_stream(
                             payload,
+                            MAX_DESKTOP_INTEGRATION_FILE_SIZE,
                             deadline,
                             ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
-                            "DEB data archive filtering",
-                        ),
-                    )
+                            "Desktop integration resource",
+                        )
+                    output.addfile(member, io.BytesIO(content))
+                    generated = copy.copy(member)
+                    generated.name = integration_targets[normalized]
+                    generated.mode = 0o644
+                    generated.uid = 0
+                    generated.gid = 0
+                    generated.uname = "root"
+                    generated.gname = "root"
+                    generated.type = tarfile.REGTYPE
+                    generated.linkname = ""
+                    generated.size = len(content)
+                    generated.pax_headers = {}
+                    output.addfile(generated, io.BytesIO(content))
+                else:
+                    with payload:
+                        output.addfile(
+                            member,
+                            DeadlineReader(
+                                payload,
+                                deadline,
+                                ARCHIVE_PROCESSING_TIMEOUT_SECONDS,
+                                "DEB data archive filtering",
+                            ),
+                        )
             else:
                 output.addfile(member, None)
 
     try:
         with tempfile.TemporaryFile() as decompressed:
             decompress_data_archive(source, decompressed, deadline=deadline)
-            validate_decompressed_archive(decompressed, deadline)
+            original_listing = validate_decompressed_archive(decompressed, deadline)
+            integration_targets = desktop_integration_targets(
+                original_listing, required=require_desktop_integration
+            )
             decompressed.seek(0)
             with tarfile.open(
                 fileobj=DeadlineReader(
@@ -852,7 +917,7 @@ def main():
     if not data_archive.name.endswith(ARCHIVE_SUFFIXES):
         raise RuntimeError(f"Unsupported data archive format: {data_archive.name}")
     filtered_archive = out / "claude-desktop-data.tar.gz"
-    listing = filter_data_archive(data_archive, filtered_archive)
+    listing = filter_data_archive(\n        data_archive, filtered_archive, require_desktop_integration=True\n    )
     data_archive.unlink()
     data_archive = filtered_archive
     archive_name = data_archive.name
@@ -882,6 +947,8 @@ ExclusiveArch:  {rpm_arch}
 Source0:        {archive_name}
 {dependency_lines}
 AutoReqProv:    yes
+Requires(post): shared-mime-info
+Requires(postun): shared-mime-info
 
 %description
 {long_description}
@@ -893,6 +960,12 @@ AutoReqProv:    yes
 %install
 mkdir -p %{{buildroot}}
 {extract}
+
+%post
+/usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || :
+
+%postun
+/usr/bin/update-mime-database /usr/share/mime >/dev/null 2>&1 || :
 
 %files
 """ + "\n".join(sorted(set(files))) + f"""

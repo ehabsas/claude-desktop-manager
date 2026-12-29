@@ -286,6 +286,9 @@ jobs:
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
   publish-copr:
+    concurrency:
+      group: claude-desktop-manager-copr-publish
+      cancel-in-progress: false
     name: Submit to COPR and monitor every chroot
     needs: [build, integration-build, integration-build-aarch64, decide-copr-publish]
     if: ${{ needs.decide-copr-publish.outputs.publish == 'true' }}

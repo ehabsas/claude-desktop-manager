@@ -147,6 +147,7 @@ jobs:
               [[ "$found" == true ]]
               mkdir -p /dist/claude-desktop-rpm
               cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
+              chmod 0644 /dist/claude-desktop-rpm/*.rpm
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '
@@ -213,6 +214,7 @@ jobs:
               [[ "$found" == true ]]
               mkdir -p /dist/claude-desktop-rpm
               cp /var/cache/claude-desktop-manager/builds/*.rpm /dist/claude-desktop-rpm/
+              chmod 0644 /dist/claude-desktop-rpm/*.rpm
               dnf -y remove claude-desktop
               ! rpm -q claude-desktop
             '

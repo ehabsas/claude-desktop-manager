@@ -19,9 +19,16 @@ readonly expected_chroots=("fedora-44-x86_64" "fedora-44-aarch64" "fedora-45-x86
 builds="$(curl --fail --silent --show-error \
   "$api/build/list/?ownername=ehabsas&projectname=claude-desktop-manager&limit=100")"
 builds_json="$(jq -ce '
-  if type != "object" or (has("builds") | not) or (.builds | type) != "array" then
-    error("expected an object containing a builds array")
-  elif any(.builds[]; type != "object"
+  if type != "object" then
+    error("expected a COPR build-list object")
+  elif (.builds | type) == "array" then
+    .builds
+  elif (.items | type) == "array" then
+    .items
+  else
+    error("expected a builds or items array")
+  end
+  | if any(.[]; type != "object"
       or (.id | type) != "number"
       or (.state | type) != "string"
       or (.source_package | type) != "object"
@@ -29,7 +36,7 @@ builds_json="$(jq -ce '
       or (.source_package.version | type) != "string") then
     error("build-list entry has an unexpected shape")
   else
-    .builds
+    .
   end
 ' <<< "$builds")" || {
   echo "::error::Unexpected COPR build-list API response; refusing to submit."

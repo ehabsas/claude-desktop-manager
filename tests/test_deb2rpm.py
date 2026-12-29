@@ -439,6 +439,31 @@ class DebianMetadataTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "already contains generated desktop integration path"):
             desktop_integration_targets(listing)
 
+    def test_chrome_sandbox_rpm_file_entry_forces_root_setuid_mode(self):
+        entries = rpm_file_entries(
+            [
+                "usr/lib/claude-desktop/chrome-sandbox",
+                "usr/lib/claude-desktop/claude-desktop",
+            ],
+            "claude-desktop",
+        )
+        self.assertIn(
+            "%attr(4755,root,root) /usr/lib/claude-desktop/chrome-sandbox", entries
+        )
+        self.assertIn("/usr/lib/claude-desktop/claude-desktop", entries)
+
+    def test_required_chrome_sandbox_rejects_missing_setuid_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "source.tar"
+            destination = Path(directory) / "filtered.tar.gz"
+            member = tarfile.TarInfo("usr/lib/claude-desktop/chrome-sandbox")
+            member.mode = 0o755
+            member.size = 1
+            with tarfile.open(source, "w") as archive:
+                archive.addfile(member, io.BytesIO(b"x"))
+            with self.assertRaisesRegex(RuntimeError, "chrome-sandbox must have mode 4755"):
+                filter_data_archive(source, destination, require_chrome_sandbox=True)
+
     def test_rpm_file_list_does_not_claim_shared_parent_directories(self):
         entries = rpm_file_entries(
             [

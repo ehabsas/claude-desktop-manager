@@ -39,6 +39,7 @@ DESKTOP_INTEGRATION_FILES = {
         "usr/share/mime/packages/com.anthropic.Claude.xml",
 }
 MAX_DESKTOP_INTEGRATION_FILE_SIZE = 64 * 1024
+CHROME_SANDBOX_PATH = "usr/lib/claude-desktop/chrome-sandbox"
 
 
 ARCHIVE_DECOMPRESSORS = {
@@ -333,9 +334,10 @@ def archive_listing_name(member):
     return member.name.rstrip("/") + "/" if member.isdir() else member.name
 
 
-def validate_decompressed_archive(decompressed, deadline):
-    """Validate a bounded, uncompressed tar stream using compact member records."""
+def validate_decompressed_archive(decompressed, deadline, *, require_chrome_sandbox=False):
+    """Validate a bounded tar stream and the privileged Chromium sandbox helper."""
     members = []
+    chrome_sandbox_found = False
     decompressed.seek(0)
     with tarfile.open(
         fileobj=DeadlineReader(
@@ -356,6 +358,13 @@ def validate_decompressed_archive(decompressed, deadline):
                     f"DEB data archive exceeds the {MAX_ARCHIVE_MEMBERS}-member limit"
                 )
             validate_tar_member(member)
+            normalized_name = member.name.removeprefix("./").rstrip("/")
+            if normalized_name == CHROME_SANDBOX_PATH:
+                if not member.isfile():
+                    raise RuntimeError("Claude Desktop chrome-sandbox must be a regular file")
+                if (member.mode & 0o4755) != 0o4755:
+                    raise RuntimeError("Claude Desktop chrome-sandbox must have mode 4755")
+                chrome_sandbox_found = True
             members.append(
                 ArchiveMember(
                     member.name,
@@ -367,6 +376,8 @@ def validate_decompressed_archive(decompressed, deadline):
                 )
             )
     validate_archive_members(members, deadline=deadline)
+    if require_chrome_sandbox and not chrome_sandbox_found:
+        raise RuntimeError("DEB payload is missing the required chrome-sandbox helper")
     return [archive_listing_name(member) for member in members]
 
 
@@ -414,7 +425,9 @@ def desktop_integration_targets(archive_listing, *, required=False):
     return targets
 
 
-def filter_data_archive(source, destination, *, require_desktop_integration=False):
+def filter_data_archive(
+    source, destination, *, require_desktop_integration=False, require_chrome_sandbox=False
+):
     """Repack the bounded, validated DEB payload without RPM-unsafe filenames."""
     destination = Path(destination)
     deadline = time.monotonic() + ARCHIVE_PROCESSING_TIMEOUT_SECONDS
@@ -482,7 +495,9 @@ def filter_data_archive(source, destination, *, require_desktop_integration=Fals
     try:
         with tempfile.TemporaryFile() as decompressed:
             decompress_data_archive(source, decompressed, deadline=deadline)
-            original_listing = validate_decompressed_archive(decompressed, deadline)
+            original_listing = validate_decompressed_archive(
+                decompressed, deadline, require_chrome_sandbox=require_chrome_sandbox
+            )
             integration_targets = desktop_integration_targets(
                 original_listing, required=require_desktop_integration
             )
@@ -521,7 +536,10 @@ def rpm_file_entries(archive_listing, package_name):
         normalized_name = name.removeprefix("./").rstrip("/")
         if is_dir and package_name not in normalized_name.split("/"):
             continue
-        entries.append(("%dir " if is_dir else "") + path)
+        if normalized_name == CHROME_SANDBOX_PATH:
+            entries.append("%attr(4755,root,root) " + path)
+        else:
+            entries.append(("%dir " if is_dir else "") + path)
     return sorted(set(entries))
 
 
@@ -918,7 +936,10 @@ def main():
         raise RuntimeError(f"Unsupported data archive format: {data_archive.name}")
     filtered_archive = out / "claude-desktop-data.tar.gz"
     listing = filter_data_archive(
-        data_archive, filtered_archive, require_desktop_integration=True
+        data_archive,
+        filtered_archive,
+        require_desktop_integration=True,
+        require_chrome_sandbox=True,
     )
     data_archive.unlink()
     data_archive = filtered_archive

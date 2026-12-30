@@ -98,30 +98,53 @@ def _fully_decode_path(path):
 
 
 def _validate_response_url(response_url, repository_base):
-    """Keep the final response URL inside the exact repository origin and path."""
+    """Allow the exact COPR repository or its official packages.redhat.com Pulp mirror."""
     expected = urllib.parse.urlsplit(repository_base)
     actual = urllib.parse.urlsplit(response_url)
     try:
-        same_origin = (
+        expected_path = _fully_decode_path(expected.path)
+        decoded_path = _fully_decode_path(actual.path)
+        same_copr_origin = (
             actual.scheme == expected.scheme
             and actual.hostname == expected.hostname
             and actual.port == expected.port
+            and decoded_path.startswith(expected_path)
         )
-        expected_path = _fully_decode_path(expected.path)
-        decoded_path = _fully_decode_path(actual.path)
+
+        pulp_prefix = f"/api/pulp-content/public-copr/{OWNER}/{PROJECT}/"
+        copr_prefix = f"/results/{OWNER}/{PROJECT}/"
+        is_expected_copr_repository = (
+            expected.scheme == "https"
+            and expected.hostname == "download.copr.fedorainfracloud.org"
+            and expected.port is None
+            and expected_path.startswith(copr_prefix)
+            and expected_path[len(copr_prefix):] in {
+                f"fedora-{fedora}-{arch}/"
+                for fedora in FEDORA_VERSIONS
+                for arch in ARCHITECTURES
+            }
+        )
+        same_official_pulp_repository = (
+            is_expected_copr_repository
+            and actual.scheme == "https"
+            and actual.hostname == "packages.redhat.com"
+            and actual.port is None
+            and decoded_path.startswith(
+                pulp_prefix + expected_path[len(copr_prefix):]
+            )
+        )
     except ValueError as exc:
         raise RepositoryVerificationError("Invalid redirected repository URL") from exc
 
     escaped_path = (
-        "\\" in decoded_path
+        "\\\\" in decoded_path
         or "?" in decoded_path
         or "#" in decoded_path
         or any(ord(char) < 32 or ord(char) == 127 for char in decoded_path)
-        or not decoded_path.startswith(expected_path)
         or any(part in (".", "..") for part in decoded_path.split("/"))
     )
     if (
-        not same_origin
+        not (same_copr_origin or same_official_pulp_repository)
         or actual.username is not None
         or actual.password is not None
         or actual.query
@@ -131,7 +154,6 @@ def _validate_response_url(response_url, repository_base):
         raise RepositoryVerificationError(
             f"Repository request redirected outside its allowed path: {response_url}"
         )
-
 
 class _RepositoryRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow redirects only when the target remains inside the same COPR repository."""

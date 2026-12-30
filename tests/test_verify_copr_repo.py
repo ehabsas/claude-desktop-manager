@@ -602,6 +602,8 @@ class SignedCoprPulpRedirectTests(unittest.TestCase):
 
     def test_fetch_accepts_signed_s3_final_url_after_trusted_pulp_redirect(self):
         handler_instances = []
+        pulp_url = self.PULP_URL
+        s3_url = self.S3_URL
 
         class RedirectedResponse(io.BytesIO):
             def __init__(self, payload, final_url):
@@ -617,12 +619,12 @@ class SignedCoprPulpRedirectTests(unittest.TestCase):
 
             def open(self, request, timeout):
                 pulp_request = self.handler.redirect_request(
-                    request, MagicMock(), 302, "Found", {}, self.PULP_URL
+                    request, MagicMock(), 302, "Found", {}, pulp_url
                 )
                 self.handler.redirect_request(
-                    pulp_request, MagicMock(), 302, "Found", {}, self.S3_URL
+                    pulp_request, MagicMock(), 302, "Found", {}, s3_url
                 )
-                return RedirectedResponse(b"test", self.S3_URL)
+                return RedirectedResponse(b"test", s3_url)
 
         def build_opener(handler):
             handler_instances.append(handler)
@@ -638,7 +640,7 @@ class SignedCoprPulpRedirectTests(unittest.TestCase):
             )
         self.assertEqual(result, b"test")
         self.assertEqual(
-            handler_instances[0].redirect_sources[self.S3_URL], self.PULP_URL
+            handler_instances[0].redirect_sources[s3_url], pulp_url
         )
 
     def test_rejects_direct_s3_redirect_without_a_trusted_pulp_hop(self):

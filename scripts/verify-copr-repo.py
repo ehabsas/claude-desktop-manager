@@ -124,7 +124,7 @@ def _is_signed_copr_s3_url(parts, decoded_path):
         or parts.path != decoded_path
         or not re.fullmatch(
             r"/artifact/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
-            r"[0-9a-f]{12}/[0-9a-f]{2}/[0-9a-f]{64}",
+            r"[0-9a-f]{12}/[0-9a-f]{2}/[0-9a-f]{62}",
             decoded_path,
         )
     ):

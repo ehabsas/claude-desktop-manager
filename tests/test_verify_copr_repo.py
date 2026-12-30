@@ -566,5 +566,146 @@ class RepositoryPropagationTests(unittest.TestCase):
         self.assertEqual(deadlines, [11])
 
 
+
+class SignedCoprPulpRedirectTests(unittest.TestCase):
+    BASE = (
+        "https://download.copr.fedorainfracloud.org/results/"
+        "ehabsas/claude-desktop-manager/fedora-45-aarch64/"
+    )
+    PULP_URL = (
+        "https://packages.redhat.com/api/pulp-content/public-copr/"
+        "ehabsas/claude-desktop-manager/fedora-45-aarch64/repodata/repomd.xml"
+    )
+    S3_URL = (
+        "https://copr-pulp-prod.s3.amazonaws.com/artifact/"
+        "0192c408-7ef8-7dbc-8f58-7f9fcd26a040/8d/"
+        "b95f28cd8f46225f8f27cd648cb4a3bbd21f136f974a47de5f8b95effcde83"
+        "?response-content-disposition=attachment%3Bfilename%3Drepomd.xml"
+        "&response-content-type=text%2Fxml"
+        "&response-cache-control=no-cache"
+        "&AWSAccessKeyId=AKIATESTACCESSKEY123"
+        "&Signature=dGVzdC1zaWduYXR1cmU%3D"
+        "&Expires=1798644516"
+    )
+
+    def test_allows_pulp_redirect_to_the_exact_signed_copr_s3_artifact(self):
+        handler = VERIFIER._RepositoryRedirectHandler(self.BASE)
+        request = handler.redirect_request(
+            VERIFIER.urllib.request.Request(self.PULP_URL),
+            MagicMock(), 302, "Found", {}, self.S3_URL,
+        )
+        self.assertEqual(request.full_url, self.S3_URL)
+        self.assertEqual(handler.redirect_sources[self.S3_URL], self.PULP_URL)
+        VERIFIER._validate_response_url(
+            self.S3_URL, self.BASE, previous_url=self.PULP_URL
+        )
+
+    def test_fetch_accepts_signed_s3_final_url_after_trusted_pulp_redirect(self):
+        handler_instances = []
+        pulp_url = self.PULP_URL
+        s3_url = self.S3_URL
+
+        class RedirectedResponse(io.BytesIO):
+            def __init__(self, payload, final_url):
+                super().__init__(payload)
+                self.final_url = final_url
+
+            def geturl(self):
+                return self.final_url
+
+        class FakeOpener:
+            def __init__(self, handler):
+                self.handler = handler
+
+            def open(self, request, timeout):
+                pulp_request = self.handler.redirect_request(
+                    request, MagicMock(), 302, "Found", {}, pulp_url
+                )
+                self.handler.redirect_request(
+                    pulp_request, MagicMock(), 302, "Found", {}, s3_url
+                )
+                return RedirectedResponse(b"test", s3_url)
+
+        def build_opener(handler):
+            handler_instances.append(handler)
+            return FakeOpener(handler)
+
+        with patch.object(
+            VERIFIER.urllib.request, "build_opener", side_effect=build_opener
+        ):
+            result = VERIFIER.fetch(
+                self.BASE + "repodata/repomd.xml",
+                read_limit=4,
+                repository_base=self.BASE,
+            )
+        self.assertEqual(result, b"test")
+        self.assertEqual(
+            handler_instances[0].redirect_sources[s3_url], pulp_url
+        )
+
+    def test_rejects_direct_s3_redirect_without_a_trusted_pulp_hop(self):
+        handler = VERIFIER._RepositoryRedirectHandler(self.BASE)
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
+            handler.redirect_request(
+                VERIFIER.urllib.request.Request(self.BASE + "repodata/repomd.xml"),
+                MagicMock(), 302, "Found", {}, self.S3_URL,
+            )
+        with self.assertRaises(VERIFIER.RepositoryVerificationError):
+            VERIFIER._validate_response_url(self.S3_URL, self.BASE)
+
+    def test_rejects_s3_redirect_from_another_pulp_repository(self):
+        wrong_pulp_url = (
+            "https://packages.redhat.com/api/pulp-content/public-copr/"
+            "ehabsas/claude-desktop-manager/fedora-44-aarch64/repodata/repomd.xml"
+        )
+        for source in (wrong_pulp_url, self.PULP_URL + "?unexpected=1"):
+            with self.subTest(source=source), self.assertRaises(
+                VERIFIER.RepositoryVerificationError
+            ):
+                VERIFIER._validate_response_url(
+                    self.S3_URL, self.BASE, previous_url=source
+                )
+
+    def test_rejects_malformed_signed_s3_urls(self):
+        invalid_urls = (
+            self.S3_URL.replace("&Signature=dGVzdC1zaWduYXR1cmU%3D", ""),
+            self.S3_URL + "&Signature=duplicate",
+            self.S3_URL + "&unexpected=https%3A%2F%2Fevil.example",
+            self.S3_URL.replace(
+                "copr-pulp-prod.s3.amazonaws.com",
+                "other-bucket.s3.amazonaws.com",
+            ),
+            self.S3_URL.replace(
+                "/artifact/0192c408-7ef8-7dbc-8f58-7f9fcd26a040/8d/",
+                "/artifact/../8d/",
+            ),
+            self.S3_URL.replace(
+                "https://copr-pulp-prod.s3.amazonaws.com/",
+                "http://copr-pulp-prod.s3.amazonaws.com/",
+            ),
+            self.S3_URL.replace(
+                "https://copr-pulp-prod.s3.amazonaws.com/",
+                "https://copr-pulp-prod.s3.amazonaws.com:444/",
+            ),
+        )
+        for target in invalid_urls:
+            with self.subTest(target=target.split("?", 1)[0]), self.assertRaises(
+                VERIFIER.RepositoryVerificationError
+            ):
+                VERIFIER._validate_response_url(
+                    target, self.BASE, previous_url=self.PULP_URL
+                )
+
+    def test_signed_query_is_redacted_from_redirect_errors(self):
+        handler = VERIFIER._RepositoryRedirectHandler(self.BASE)
+        with self.assertRaises(VERIFIER.RepositoryVerificationError) as raised:
+            handler.redirect_request(
+                VERIFIER.urllib.request.Request(self.BASE + "repodata/repomd.xml"),
+                MagicMock(), 302, "Found", {}, self.S3_URL,
+            )
+        self.assertNotIn("dGVzdC1zaWduYXR1cmU", str(raised.exception))
+        self.assertNotIn("AWSAccessKeyId", str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

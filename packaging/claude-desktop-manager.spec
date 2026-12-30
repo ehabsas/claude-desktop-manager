@@ -1,6 +1,6 @@
 Name:           claude-desktop-manager
 Version:        1.1.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Local builder and installer for Claude Desktop
 Packager:       Ehab El-Gedawy <ehabsas@gmail.com>
 License:        GPL-3.0-only
@@ -90,6 +90,12 @@ install -dpm0755 %{buildroot}%{_localstatedir}/cache/claude-desktop-manager
 %dir %attr(0755,root,root) %{_localstatedir}/cache/claude-desktop-manager
 
 %changelog
+* Wed Dec 30 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.1.0-2
+- Fix installed-version detection consistency across manager commands.
+- Ensure local repository metadata remains readable after createrepo_c refreshes.
+- Allow only the exact official COPR Pulp mirror redirect for repository verification.
+- Add regression tests for repository permissions, installed detection, and redirect validation.
+
 * Tue Dec 29 2026 Ehab El-Gedawy <ehabsas@gmail.com> - 1.1.0-1
 - Improve COPR build-list API compatibility and fail-closed validation.
 - Harden local repository publishing and retain the two newest successful Claude RPMs.

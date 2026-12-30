@@ -230,6 +230,15 @@ else
     fail "install should reuse a previously built RPM"
 fi
 
+installed_label() { printf '0 20.3155.1 1.fc45\\n'; }
+captured="$(build_and_publish build 45 x86_64 amd64 1.2.3 2>&1)"
+[[ "$captured" == *"Claude Desktop is installed (0 20.3155.1 1.fc45)"* ]] \
+    || fail "build detects the installed Claude Desktop RPM"
+[[ "$captured" != *"Claude Desktop is not installed"* ]] \
+    || fail "build does not report an installed package as missing"
+pass "build uses the shared installed-RPM detection"
+installed_label() { return 0; }
+
 installed_label() { printf '0 9.9.9 1.fc45\n'; }
 if build_and_publish install 45 x86_64 amd64 1.2.3 >/dev/null 2>&1; then
     fail "refuses to downgrade an installed newer package"

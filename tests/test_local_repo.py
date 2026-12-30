@@ -44,6 +44,26 @@ class LocalRepositoryTests(unittest.TestCase):
             self.assertEqual(destination.stat().st_mode & 0o777, 0o644)
 
 
+    def test_repository_metadata_is_readable_to_unprivileged_users(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "builds"
+            repodata = repo / "repodata"
+            repodata.mkdir(parents=True, mode=0o700)
+            metadata = repodata / "repomd.xml"
+            metadata.write_text("metadata", encoding="utf-8")
+            metadata.chmod(0o600)
+            repodata.chmod(0o700)
+            repo.chmod(0o700)
+
+            with patch.object(local_repo, "REPO_DIR", repo), \
+                 patch.object(local_repo, "run") as run:
+                local_repo.refresh_repository_metadata()
+
+            run.assert_called_once_with(["createrepo_c", "--database", repo])
+            self.assertEqual(repo.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(repodata.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(metadata.stat().st_mode & 0o777, 0o644)
+
     def test_failed_createrepo_removes_only_the_new_package(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

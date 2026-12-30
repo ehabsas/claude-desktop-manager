@@ -32,6 +32,29 @@ def run(args, *, capture=False):
         stderr=subprocess.PIPE if capture else None,
     )
 
+def refresh_repository_metadata():
+    """Regenerate DNF metadata and make it readable to unprivileged DNF clients."""
+    run(["createrepo_c", "--database", REPO_DIR])
+
+    repodata = REPO_DIR / "repodata"
+    if repodata.is_symlink() or not repodata.is_dir():
+        raise RuntimeError(f"createrepo_c did not create a safe repodata directory: {repodata}")
+
+    os.chmod(REPO_DIR, 0o755)
+    for root, directories, files in os.walk(repodata, followlinks=False):
+        root_path = Path(root)
+        for name in directories:
+            path = root_path / name
+            if path.is_symlink():
+                raise RuntimeError(f"Refusing symlink in repository metadata: {path}")
+            os.chmod(path, 0o755)
+        for name in files:
+            path = root_path / name
+            if path.is_symlink() or not path.is_file():
+                raise RuntimeError(f"Refusing unsafe repository metadata entry: {path}")
+            os.chmod(path, 0o644)
+        os.chmod(root_path, 0o755)
+
 
 def require_root():
     if os.geteuid() != 0:
@@ -189,7 +212,7 @@ def publish(source):
 
     copy_package(source, destination)
     try:
-        run(["createrepo_c", "--database", REPO_DIR])
+        refresh_repository_metadata()
     except (OSError, subprocess.CalledProcessError):
         destination.unlink(missing_ok=True)
         raise
@@ -207,7 +230,7 @@ def publish(source):
                 staged_path = staging / path.name
                 os.replace(path, staged_path)
                 staged.append((staged_path, path))
-            run(["createrepo_c", "--database", REPO_DIR])
+            refresh_repository_metadata()
         except Exception:
             for staged_path, original_path in reversed(staged):
                 if staged_path.exists():

@@ -97,8 +97,86 @@ def _fully_decode_path(path):
     )
 
 
-def _validate_response_url(response_url, repository_base):
-    """Allow the exact COPR repository or its official packages.redhat.com Pulp mirror."""
+def _safe_url_for_error(url):
+    """Return a URL suitable for diagnostics without credentials or query secrets."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        hostname = parts.hostname
+        if not hostname:
+            return "<invalid URL>"
+        netloc = f"[{hostname}]" if ":" in hostname else hostname
+        if parts.port is not None:
+            netloc += f":{parts.port}"
+        return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, "", ""))
+    except ValueError:
+        return "<invalid URL>"
+
+
+def _is_signed_copr_s3_url(parts, decoded_path):
+    """Recognize the exact COPR artifact bucket's legacy signed-URL format."""
+    if (
+        parts.scheme != "https"
+        or parts.hostname != "copr-pulp-prod.s3.amazonaws.com"
+        or parts.port is not None
+        or parts.username is not None
+        or parts.password is not None
+        or parts.fragment
+        or parts.path != decoded_path
+        or not re.fullmatch(
+            r"/artifact/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+            r"[0-9a-f]{12}/[0-9a-f]{2}/[0-9a-f]{64}",
+            decoded_path,
+        )
+    ):
+        return False
+
+    try:
+        pairs = urllib.parse.parse_qsl(
+            parts.query, keep_blank_values=True, strict_parsing=True
+        )
+    except ValueError:
+        return False
+
+    values = {}
+    for key, value in pairs:
+        if key in values:
+            return False
+        values[key] = value
+
+    required = {"AWSAccessKeyId", "Signature", "Expires"}
+    allowed = required | {
+        "response-content-disposition",
+        "response-content-type",
+        "response-cache-control",
+    }
+    if not required.issubset(values) or not set(values).issubset(allowed):
+        return False
+    if (
+        not re.fullmatch(r"[A-Z0-9]{16,128}", values["AWSAccessKeyId"])
+        or not re.fullmatch(r"[A-Za-z0-9+/=]+", values["Signature"])
+        or not re.fullmatch(r"[0-9]{1,12}", values["Expires"])
+    ):
+        return False
+    if "response-content-disposition" in values and not re.fullmatch(
+        r"attachment;filename=[A-Za-z0-9._-]+",
+        values["response-content-disposition"],
+    ):
+        return False
+    if "response-content-type" in values and not re.fullmatch(
+        r"(?:application|text)/[A-Za-z0-9.+-]+",
+        values["response-content-type"],
+    ):
+        return False
+    if (
+        "response-cache-control" in values
+        and values["response-cache-control"] != "no-cache"
+    ):
+        return False
+    return True
+
+
+def _validate_response_url(response_url, repository_base, *, previous_url=None):
+    """Allow COPR, its exact Pulp mirror, and Pulp redirects to signed COPR artifacts."""
     expected = urllib.parse.urlsplit(repository_base)
     actual = urllib.parse.urlsplit(response_url)
     try:
@@ -124,14 +202,42 @@ def _validate_response_url(response_url, repository_base):
                 for arch in ARCHITECTURES
             }
         )
+        pulp_repository_path = (
+            pulp_prefix + expected_path[len(copr_prefix):]
+            if is_expected_copr_repository else None
+        )
         same_official_pulp_repository = (
             is_expected_copr_repository
             and actual.scheme == "https"
             and actual.hostname == "packages.redhat.com"
             and actual.port is None
-            and decoded_path.startswith(
-                pulp_prefix + expected_path[len(copr_prefix):]
+            and decoded_path.startswith(pulp_repository_path)
+        )
+
+        trusted_pulp_source = False
+        if previous_url is not None and is_expected_copr_repository:
+            previous = urllib.parse.urlsplit(previous_url)
+            previous_path = _fully_decode_path(previous.path)
+            trusted_pulp_source = (
+                previous.scheme == "https"
+                and previous.hostname == "packages.redhat.com"
+                and previous.port is None
+                and previous.username is None
+                and previous.password is None
+                and not previous.query
+                and not previous.fragment
+                and previous.path == previous_path
+                and previous_path.startswith(pulp_repository_path)
+                and "\\" not in previous_path
+                and "?" not in previous_path
+                and "#" not in previous_path
+                and not any(part in (".", "..") for part in previous_path.split("/"))
+                and not any(
+                    ord(char) < 32 or ord(char) == 127 for char in previous_path
+                )
             )
+        signed_copr_s3_artifact = (
+            trusted_pulp_source and _is_signed_copr_s3_url(actual, decoded_path)
         )
     except ValueError as exc:
         raise RepositoryVerificationError("Invalid redirected repository URL") from exc
@@ -144,15 +250,16 @@ def _validate_response_url(response_url, repository_base):
         or any(part in (".", "..") for part in decoded_path.split("/"))
     )
     if (
-        not (same_copr_origin or same_official_pulp_repository)
+        not (same_copr_origin or same_official_pulp_repository or signed_copr_s3_artifact)
         or actual.username is not None
         or actual.password is not None
-        or actual.query
+        or (actual.query and not signed_copr_s3_artifact)
         or actual.fragment
         or escaped_path
     ):
         raise RepositoryVerificationError(
-            f"Repository request redirected outside its allowed path: {response_url}"
+            "Repository request redirected outside its allowed path: "
+            + _safe_url_for_error(response_url)
         )
 
 class _RepositoryRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -161,9 +268,13 @@ class _RepositoryRedirectHandler(urllib.request.HTTPRedirectHandler):
     def __init__(self, repository_base):
         super().__init__()
         self.repository_base = repository_base
+        self.redirect_sources = {}
 
     def redirect_request(self, request, file_pointer, code, message, headers, new_url):
-        _validate_response_url(new_url, self.repository_base)
+        _validate_response_url(
+            new_url, self.repository_base, previous_url=request.full_url
+        )
+        self.redirect_sources[new_url] = request.full_url
         return super().redirect_request(
             request, file_pointer, code, message, headers, new_url
         )
@@ -189,12 +300,12 @@ def fetch(url, method="GET", headers=None, read_limit=None, deadline=None,
     request = urllib.request.Request(url, method=method, headers=request_headers)
     timeout = _remaining(deadline)
     try:
+        redirect_handler = None
         if repository_base is None:
             response_context = urllib.request.urlopen(request, timeout=timeout)
         else:
-            opener = urllib.request.build_opener(
-                _RepositoryRedirectHandler(repository_base)
-            )
+            redirect_handler = _RepositoryRedirectHandler(repository_base)
+            opener = urllib.request.build_opener(redirect_handler)
             response_context = opener.open(request, timeout=timeout)
     except socket.timeout as exc:
         raise TransientRepositoryError(
@@ -204,7 +315,13 @@ def fetch(url, method="GET", headers=None, read_limit=None, deadline=None,
     with response_context as response:
         final_url = response.geturl()
         if repository_base is not None and isinstance(final_url, str):
-            _validate_response_url(final_url, repository_base)
+            previous_url = (
+                redirect_handler.redirect_sources.get(final_url)
+                if redirect_handler is not None else None
+            )
+            _validate_response_url(
+                final_url, repository_base, previous_url=previous_url
+            )
 
         if read_limit is not None:
             chunks = []

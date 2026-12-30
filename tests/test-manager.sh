@@ -230,7 +230,7 @@ else
     fail "install should reuse a previously built RPM"
 fi
 
-installed_label() { printf '0 20.3155.1 1.fc45\\n'; }
+installed_label() { printf '0 20.3155.1 1.fc45\n'; }
 captured="$(build_and_publish build 45 x86_64 amd64 1.2.3 2>&1)"
 [[ "$captured" == *"Claude Desktop is installed (0 20.3155.1 1.fc45)"* ]] \
     || fail "build detects the installed Claude Desktop RPM"

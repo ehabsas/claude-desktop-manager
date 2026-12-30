@@ -110,10 +110,13 @@ class LocalRepositoryTests(unittest.TestCase):
                 return ("0", version, "1", "x86_64", path)
 
             def createrepo(command):
-                if createrepo.call_count == 1:
+                if createrepo.call_count == 0:
                     createrepo.call_count += 1
                     raise subprocess.CalledProcessError(1, command)
                 createrepo.call_count += 1
+                repodata = repo / "repodata"
+                repodata.mkdir(exist_ok=True)
+                (repodata / "repomd.xml").write_text("metadata", encoding="utf-8")
             createrepo.call_count = 0
 
             with patch.object(local_repo, "REPO_DIR", repo), \
@@ -150,13 +153,18 @@ class LocalRepositoryTests(unittest.TestCase):
                 version = path.name.split("-")[1].removesuffix(".rpm")
                 return ("0", version, "1", "x86_64", path)
 
+            def createrepo(command):
+                repodata = repo / "repodata"
+                repodata.mkdir(exist_ok=True)
+                (repodata / "repomd.xml").write_text("metadata", encoding="utf-8")
+
             with patch.object(local_repo, "REPO_DIR", repo), \
                  patch.object(local_repo, "CACHE_DIR", root), \
                  patch.object(local_repo, "ensure_repository", return_value="test-key"), \
                  patch.object(local_repo, "package_info", side_effect=fake_package_info), \
                  patch.object(local_repo, "sign_package"), \
                  patch.object(local_repo, "verify_signature"), \
-                 patch.object(local_repo, "run") as run:
+                 patch.object(local_repo, "run", side_effect=createrepo) as run:
                 local_repo.publish(source)
 
             self.assertFalse(old_rpms[0].exists())

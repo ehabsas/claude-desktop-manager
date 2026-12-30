@@ -137,7 +137,7 @@ def _validate_response_url(response_url, repository_base):
         raise RepositoryVerificationError("Invalid redirected repository URL") from exc
 
     escaped_path = (
-        "\\\\" in decoded_path
+        "\\" in decoded_path
         or "?" in decoded_path
         or "#" in decoded_path
         or any(ord(char) < 32 or ord(char) == 127 for char in decoded_path)

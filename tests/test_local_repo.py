@@ -110,7 +110,7 @@ class LocalRepositoryTests(unittest.TestCase):
                 return ("0", version, "1", "x86_64", path)
 
             def createrepo(command):
-                if createrepo.call_count == 0:
+                if createrepo.call_count == 1:
                     createrepo.call_count += 1
                     raise subprocess.CalledProcessError(1, command)
                 createrepo.call_count += 1

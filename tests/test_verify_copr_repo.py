@@ -467,6 +467,49 @@ class RepositoryPropagationTests(unittest.TestCase):
         )
         self.assertEqual(request.full_url, base + "redirected/file")
 
+    def test_redirect_handler_allows_official_copr_pulp_mirror(self):
+        base = (
+            "https://download.copr.fedorainfracloud.org/results/"
+            "ehabsas/claude-desktop-manager/fedora-45-aarch64/"
+        )
+        target = (
+            "https://packages.redhat.com/api/pulp-content/public-copr/"
+            "ehabsas/claude-desktop-manager/fedora-45-aarch64/repodata/repomd.xml"
+        )
+        handler = VERIFIER._RepositoryRedirectHandler(base)
+        request = handler.redirect_request(
+            VERIFIER.urllib.request.Request(base + "repodata/repomd.xml"),
+            MagicMock(), 302, "Found", {}, target
+        )
+        self.assertEqual(request.full_url, target)
+
+    def test_redirect_handler_rejects_untrusted_pulp_targets(self):
+        base = (
+            "https://download.copr.fedorainfracloud.org/results/"
+            "ehabsas/claude-desktop-manager/fedora-45-aarch64/"
+        )
+        handler = VERIFIER._RepositoryRedirectHandler(base)
+        targets = (
+            "https://evil.example/api/pulp-content/public-copr/"
+            "ehabsas/claude-desktop-manager/fedora-45-aarch64/file",
+            "https://packages.redhat.com/api/pulp-content/public-copr/"
+            "other/project/fedora-45-aarch64/file",
+            "https://packages.redhat.com/api/pulp-content/public-copr/"
+            "ehabsas/claude-desktop-manager/fedora-44-aarch64/file",
+            "https://packages.redhat.com:444/api/pulp-content/public-copr/"
+            "ehabsas/claude-desktop-manager/fedora-45-aarch64/file",
+            "https://packages.redhat.com.evil.example/api/pulp-content/public-copr/"
+            "ehabsas/claude-desktop-manager/fedora-45-aarch64/file",
+        )
+        for target in targets:
+            with self.subTest(target=target), self.assertRaises(
+                VERIFIER.RepositoryVerificationError
+            ):
+                handler.redirect_request(
+                    VERIFIER.urllib.request.Request(base + "file"),
+                    MagicMock(), 302, "Found", {}, target
+                )
+
     def test_redirect_handler_rejects_external_or_out_of_path_target(self):
         base = "https://repo.example/results/project/fedora-44-x86_64/"
         handler = VERIFIER._RepositoryRedirectHandler(base)

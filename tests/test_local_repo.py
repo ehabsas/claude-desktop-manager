@@ -44,6 +44,26 @@ class LocalRepositoryTests(unittest.TestCase):
             self.assertEqual(destination.stat().st_mode & 0o777, 0o644)
 
 
+    def test_repository_metadata_is_readable_to_unprivileged_users(self):
+        with tempfile.TemporaryDirectory() as directory:
+            repo = Path(directory) / "builds"
+            repodata = repo / "repodata"
+            repodata.mkdir(parents=True, mode=0o700)
+            metadata = repodata / "repomd.xml"
+            metadata.write_text("metadata", encoding="utf-8")
+            metadata.chmod(0o600)
+            repodata.chmod(0o700)
+            repo.chmod(0o700)
+
+            with patch.object(local_repo, "REPO_DIR", repo), \
+                 patch.object(local_repo, "run") as run:
+                local_repo.refresh_repository_metadata()
+
+            run.assert_called_once_with(["createrepo_c", "--database", repo])
+            self.assertEqual(repo.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(repodata.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(metadata.stat().st_mode & 0o777, 0o644)
+
     def test_failed_createrepo_removes_only_the_new_package(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -94,6 +114,9 @@ class LocalRepositoryTests(unittest.TestCase):
                     createrepo.call_count += 1
                     raise subprocess.CalledProcessError(1, command)
                 createrepo.call_count += 1
+                repodata = repo / "repodata"
+                repodata.mkdir(exist_ok=True)
+                (repodata / "repomd.xml").write_text("metadata", encoding="utf-8")
             createrepo.call_count = 0
 
             with patch.object(local_repo, "REPO_DIR", repo), \
@@ -130,13 +153,18 @@ class LocalRepositoryTests(unittest.TestCase):
                 version = path.name.split("-")[1].removesuffix(".rpm")
                 return ("0", version, "1", "x86_64", path)
 
+            def createrepo(command):
+                repodata = repo / "repodata"
+                repodata.mkdir(exist_ok=True)
+                (repodata / "repomd.xml").write_text("metadata", encoding="utf-8")
+
             with patch.object(local_repo, "REPO_DIR", repo), \
                  patch.object(local_repo, "CACHE_DIR", root), \
                  patch.object(local_repo, "ensure_repository", return_value="test-key"), \
                  patch.object(local_repo, "package_info", side_effect=fake_package_info), \
                  patch.object(local_repo, "sign_package"), \
                  patch.object(local_repo, "verify_signature"), \
-                 patch.object(local_repo, "run") as run:
+                 patch.object(local_repo, "run", side_effect=createrepo) as run:
                 local_repo.publish(source)
 
             self.assertFalse(old_rpms[0].exists())

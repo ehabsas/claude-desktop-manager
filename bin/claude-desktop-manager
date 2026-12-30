@@ -477,11 +477,10 @@ build_and_publish() {
     local -a rpms=()
     local candidate_epoch candidate_version candidate_release
     [[ "$mode" == build || "$mode" == install || "$mode" == update ]] || die "Invalid operation mode."
-    current=""
-    if [[ "$mode" != build ]]; then current="$(installed_label)" || return $?; fi
+    current="$(installed_label)" || return $?
     expected="$(rpm_evr_for_upstream "$version" "$fedora")" || return $?
     read -r candidate_epoch candidate_version candidate_release <<< "$expected"
-    if [[ -n "$current" ]]; then
+    if [[ -n "$current" && "$mode" != build ]]; then
         read -r installed_epoch installed_version installed_release <<< "$current"
         comparison="$(rpm_label_compare "$candidate_epoch" "$candidate_version" "$candidate_release" \
             "$installed_epoch" "$installed_version" "$installed_release")" || return $?
@@ -499,8 +498,10 @@ build_and_publish() {
             return 2
         fi
         log "A newer upstream package is available: $current -> $candidate_version-$candidate_release."
-    else
+    elif [[ -z "$current" ]]; then
         log "Claude Desktop is not installed; checking the local repository before building."
+    else
+        log "Claude Desktop is installed ($current); build mode will not modify the installed package."
     fi
 
     if python3 "$LIBEXEC_DIR/local-repo.py" contains "$candidate_epoch" "$candidate_version" "$candidate_release" "$arch"; then

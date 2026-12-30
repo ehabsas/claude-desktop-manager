@@ -21,7 +21,7 @@ Build the latest Claude Desktop RPM and publish it locally without installing:
 
     sudo claude-desktop-manager build
 
-Install Claude Desktop from the signed local DNF repository:
+Build and publish the signed Claude Desktop RPM to the local DNF repository, then let DNF select the install candidate according to your enabled repositories:
 
     sudo claude-desktop-manager install
 
@@ -113,7 +113,7 @@ All build scripts are shipped inside the manager RPM under /usr/libexec/claude-d
 The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
 
 Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the dedicated non-login `claude-desktop-build`
-system account, created on first build and validated to ensure it is not root. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update use this repository rather than installing an RPM by direct file path.
+system account, created on first build and validated to ensure it is not root. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update publish to this local repository before invoking DNF; DNF retains its normal repository-selection behavior across all enabled repositories.
 
 ## Uninstall
 

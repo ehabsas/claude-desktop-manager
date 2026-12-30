@@ -167,10 +167,18 @@ if [[ "$EUID" -eq 0 ]]; then
     }
     set_rollback_exclusion 0 1.2.3 1.fc45 x86_64 >/dev/null
     assert_eq "${DNF_LOCKS[0]}" "claude-desktop-0:1.2.3-1.fc45.x86_64" "adds an exact DNF version exclusion"
+    dnf_versionlock_list_contains "claude-desktop-0:1.2.3-1.fc45.x86_64"
+    pass "Manager detects its exact DNF version exclusion"
     read_rollback_exclusion
     assert_eq "$ROLLBACK_EXCLUSION_OWNED" "true" "records ownership of a new DNF exclusion"
     clear_rollback_exclusion >/dev/null
     assert_eq "${#DNF_LOCKS[@]}" "0" "clears only the Manager-owned DNF exclusion"
+    if dnf_versionlock_list_contains "claude-desktop-0:1.2.3-1.fc45.x86_64"; then
+        fail "Manager must detect that the cleared DNF exclusion is absent"
+    else
+        status=$?
+        assert_eq "$status" "1" "Manager detects a cleared DNF version exclusion"
+    fi
     [[ ! -e "$WORK_DIR/rollback-exclusion" ]] || fail "removes rollback state after clearing"
 
     DNF_LOCKS=("claude-desktop-0:1.2.3-1.fc45.x86_64")

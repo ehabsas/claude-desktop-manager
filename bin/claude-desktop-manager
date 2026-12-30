@@ -576,7 +576,7 @@ install_or_update() {
             "$ROLLBACK_EXCLUSION_EPOCH" "$ROLLBACK_EXCLUSION_VERSION" "$ROLLBACK_EXCLUSION_RELEASE")" || return $?
         if [[ "$comparison" -eq 0 ]]; then
             log "Skipping $candidate_version-$candidate_release because it was excluded by the previous rollback."
-            printf 'No update applied. Newer upstream versions will be accepted automatically.\n'
+            printf "No update applied. Run 'sudo claude-desktop-manager clear-exclusion' to apply this version.\n"
             return 0
         fi
     else

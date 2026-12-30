@@ -21,7 +21,7 @@ Build the latest Claude Desktop RPM and publish it locally without installing:
 
     sudo claude-desktop-manager build
 
-Install Claude Desktop from the signed local DNF repository:
+Build and publish the signed Claude Desktop RPM to the local DNF repository, then let DNF select the install candidate according to your enabled repositories:
 
     sudo claude-desktop-manager install
 
@@ -113,7 +113,39 @@ All build scripts are shipped inside the manager RPM under /usr/libexec/claude-d
 The build uses the upstream Debian changelog when available. RPM macro characters from downloaded changelog and description text are escaped before they enter the generated SPEC.
 
 Build dependencies are installed through DNF when a build, install, or update is requested. The temporary build workspace is removed after the operation. The RPM build tree is handed to the dedicated non-login `claude-desktop-build`
-system account, created on first build and validated to ensure it is not root. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update use this repository rather than installing an RPM by direct file path.
+system account, created on first build and validated to ensure it is not root. Successfully validated RPMs are signed with a device-local GPG key and published to `/var/cache/claude-desktop-manager/builds/`, which is configured as an enabled local DNF repository. The repository retains the two newest successfully published versions; old entries are pruned only after `createrepo_c` exits successfully for the replacement metadata. Install and update publish to this local repository before invoking DNF; DNF retains its normal repository-selection behavior across all enabled repositories.
+
+## Uninstall
+
+Before removing the manager, clear its rollback exclusion while the command is
+still installed. This prevents a Manager-owned DNF versionlock rule from being
+left behind:
+
+    sudo systemctl disable --now claude-desktop-manager.timer
+    sudo claude-desktop-manager clear-exclusion
+
+If you also want to remove Claude Desktop, remove it before removing the manager:
+
+    sudo dnf remove claude-desktop
+
+Then remove the manager package:
+
+    sudo dnf remove claude-desktop-manager
+
+The RPM removal does not delete the device-local repository, signing key, cached
+application RPMs, or the dedicated build account. To remove those remaining
+manager-created resources permanently, run:
+
+    sudo rm -f /etc/yum.repos.d/claude-desktop-manager-local.repo
+    sudo rm -f /etc/pki/rpm-gpg/RPM-GPG-KEY-CLAUDE-DESKTOP-MANAGER
+    sudo rm -rf /etc/claude-desktop-manager /var/cache/claude-desktop-manager
+    sudo userdel claude-desktop-build
+    sudo groupdel claude-desktop-build
+
+This final cleanup deletes the private signing key and all cached local RPMs.
+Back up the key first if you may need to verify or reinstall previously built
+packages. If the build account or group was already removed, skip the
+corresponding command.
 
 ## Security notes
 
@@ -155,7 +187,7 @@ The GitHub Actions release workflow validates the manager before publishing it. 
 
 The end-to-end application test covers Fedora 44 and 45 on x86_64 and aarch64. Passing it does not by itself certify every supported Fedora version or other Red Hat-family distribution. COPR build and repository-visibility coverage targets Fedora 44/45 on both architectures.
 
-Pull requests and pushes to most non-main branches run the unit/security checks and build/validate the SRPM only. The dedicated reliability/security and rollback/versionlock review branches, plus `main`, also run the application integration tests. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
+Pull requests targeting `main` and pushes to `main` run the application integration tests. Other non-main branch pushes run the unit/security checks and build/validate the SRPM only. Non-main branches never submit to COPR. A push to `main` runs the complete build, both architecture integration tests, and the version-gated publish workflow. APT index, signing-key, Release metadata, and DEB downloads have bounded sizes and a shared wall-clock deadline. The COPR verifier streams complete RPM downloads to a temporary file and checks the repository checksum, size, and embedded RPM header identity. Main-branch validation jobs cancel superseded jobs of the same type on that branch. An in-progress COPR monitor is not placed in those cancellation groups. The COPR monitor does not resubmit an existing failed/canceled build using the same SRPM. A new attempt requires a newly built SRPM with an incremented RPM `Release`. If COPR credentials are missing during a requested publish, the workflow fails instead of silently reporting a successful publish.
 
 ## License
 
